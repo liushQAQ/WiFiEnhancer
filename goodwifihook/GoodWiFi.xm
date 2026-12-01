@@ -156,8 +156,10 @@ static NSString* GWShortSecurity(int mode)
 }
 
 // 拼一行详情：-95dBm·Ch2·WPA2·74:7D:24:C0:01:2B（BSSID 受开关控制）
-// 全部用无空格分隔符，是因为副标题可用宽度只有 240pt 左右；
+// 全部用无空格分隔符，是因为副标题可用宽度只有 210~240pt；
 // 带空格时「-95 dBm · Ch 2 · WPA/Mix · BSSID」会超出并被折成两行。
+// 长度还有硬上限：超过 32 字符先砍加密名（锁图标已表达加密），
+// 这样即使系统标签不支持自动缩字号，也绝不会折行撑宽。
 static NSString* GWDetailString(WFNetworkScanRecord *net, NSString *rssiStr, BOOL withMac)
 {
 	@try {
@@ -180,7 +182,12 @@ static NSString* GWDetailString(WFNetworkScanRecord *net, NSString *rssiStr, BOO
 			}
 			if (bssid.length) [parts addObject:[bssid uppercaseString]];
 		}
-		return [parts componentsJoinedByString:@"·"];
+		NSString *line = [parts componentsJoinedByString:@"·"];
+		if (line.length > 32 && sec.length) {
+			[parts removeObject:sec];
+			line = [parts componentsJoinedByString:@"·"];
+		}
+		return line;
 	} @catch (NSException *e) {
 		return nil;
 	}
