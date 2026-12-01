@@ -1,10 +1,10 @@
-#import "LiushWiFiStrongestEngine.h"
-#import "LiushWiFiStrongestCrashCollector.h"
-#import "LiushWiFiStrongestConfig.h"
-#import "LiushWiFiStrongestLog.h"
-#import "LiushWiFiStrongestMobileWiFi.h"
-#import "LiushWiFiStrongestPreferences.h"
-#import "LiushWiFiStrongestVersion.h"
+#import "WiFiEnhancerEngine.h"
+#import "WiFiEnhancerCrashCollector.h"
+#import "WiFiEnhancerConfig.h"
+#import "WiFiEnhancerLog.h"
+#import "WiFiEnhancerMobileWiFi.h"
+#import "WiFiEnhancerPreferences.h"
+#import "WiFiEnhancerVersion.h"
 #import <objc/message.h>
 #import <errno.h>
 #import <fcntl.h>
@@ -17,16 +17,16 @@
 extern char **environ;
 
 // C 回调在本类实现之前就要引用自检方法，这里前置声明。
-@interface LiushWiFiStrongestEngine (LiushWiFiStrongestSelfCheck)
-- (void)liush_wifistrongest_selfCheck;
+@interface WiFiEnhancerEngine (WiFiEnhancerSelfCheck)
+- (void)wifienhancer_selfCheck;
 @end
 
-static const NSTimeInterval LiushWiFiStrongestTickInterval = 5.0;
-static const NSTimeInterval LiushWiFiStrongestPostSwitchQuiet = 20.0;
+static const NSTimeInterval WiFiEnhancerTickInterval = 5.0;
+static const NSTimeInterval WiFiEnhancerPostSwitchQuiet = 20.0;
 
 // 把扫描详情落盘，供设置面板的「WiFi 详情」页读取。
 // 面板进程没有 wlan entitlement，不能自己扫描，只能读这份快照。
-static void liush_wifistrongest_writeSnapshot(NSDictionary *snapshot) {
+static void wifienhancer_writeSnapshot(NSDictionary *snapshot) {
     if (![snapshot isKindOfClass:[NSDictionary class]]) return;
     // 省内存省磁盘：只保留信号最强的 80 个网络；内容没变化就不写盘。
     NSMutableDictionary *trimmed = [snapshot mutableCopy];
@@ -36,7 +36,7 @@ static void liush_wifistrongest_writeSnapshot(NSDictionary *snapshot) {
         trimmed[@"truncated"] = @YES;
     }
     [trimmed removeObjectForKey:@"timestamp"];  // 时间戳会让去重永远失效，剔除后再比对
-    NSString *path = liush_wifistrongest_snapshotPath();
+    NSString *path = wifienhancer_snapshotPath();
     if (path.length == 0) return;
     NSFileManager *manager = [NSFileManager defaultManager];
     [manager createDirectoryAtPath:[path stringByDeletingLastPathComponent]
@@ -51,40 +51,40 @@ static void liush_wifistrongest_writeSnapshot(NSDictionary *snapshot) {
 }
 
 // 百分比化信号质量：-100dBm→0，-50dBm 及以上→100。
-static double liush_wifistrongest_quality(NSInteger rssi) {
+static double wifienhancer_quality(NSInteger rssi) {
     if (rssi >= -50) return 100.0;
     if (rssi <= -100) return 0.0;
     return (double)(rssi + 100);
 }
 
-static void liush_wifistrongest_forceScanCallback(CFNotificationCenterRef center, void *observer,
+static void wifienhancer_forceScanCallback(CFNotificationCenterRef center, void *observer,
                                               CFStringRef name, const void *object,
                                               CFDictionaryRef info) {
-    LiushWiFiStrongestEngine *engine = (__bridge LiushWiFiStrongestEngine *)observer;
+    WiFiEnhancerEngine *engine = (__bridge WiFiEnhancerEngine *)observer;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [engine liush_wifistrongest_forceScan];
+        [engine wifienhancer_forceScan];
     });
 }
 
-static void liush_wifistrongest_selfCheckCallback(CFNotificationCenterRef center, void *observer,
+static void wifienhancer_selfCheckCallback(CFNotificationCenterRef center, void *observer,
                                               CFStringRef name, const void *object,
                                               CFDictionaryRef info) {
-    LiushWiFiStrongestEngine *engine = (__bridge LiushWiFiStrongestEngine *)observer;
+    WiFiEnhancerEngine *engine = (__bridge WiFiEnhancerEngine *)observer;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [engine liush_wifistrongest_selfCheck];
+        [engine wifienhancer_selfCheck];
     });
 }
 
-static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef center, void *observer,
+static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, void *observer,
                                                   CFStringRef name, const void *object,
                                                   CFDictionaryRef info) {
-    LiushWiFiStrongestEngine *engine = (__bridge LiushWiFiStrongestEngine *)observer;
+    WiFiEnhancerEngine *engine = (__bridge WiFiEnhancerEngine *)observer;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [engine liush_wifistrongest_collectCrashReports];
+        [engine wifienhancer_collectCrashReports];
     });
 }
 
-@interface LiushWiFiStrongestEngine ()
+@interface WiFiEnhancerEngine ()
 @property (nonatomic, strong) dispatch_queue_t queue;
 @property (nonatomic, strong) NSTimer *timer;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *cooldowns;
@@ -111,10 +111,10 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
 @property (nonatomic, copy) NSString *lastReason;
 @end
 
-@implementation LiushWiFiStrongestEngine
+@implementation WiFiEnhancerEngine
 
-+ (instancetype)liush_wifistrongest_shared {
-    static LiushWiFiStrongestEngine *instance;
++ (instancetype)wifienhancer_shared {
+    static WiFiEnhancerEngine *instance;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         instance = [[self alloc] init];
@@ -125,183 +125,183 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _queue = dispatch_queue_create("com.liush.goodwifi16.autoswitch-engine", DISPATCH_QUEUE_SERIAL);
+        _queue = dispatch_queue_create("com.liush.wifienhancer.autoswitch-engine", DISPATCH_QUEUE_SERIAL);
         _cooldowns = [NSMutableDictionary dictionary];
     }
     return self;
 }
 
-- (void)liush_wifistrongest_start {
+- (void)wifienhancer_start {
     if (self.running) return;
     self.running = YES;
-    [LiushWiFiStrongestConfig liush_wifistrongest_shared];
+    [WiFiEnhancerConfig wifienhancer_shared];
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-        (__bridge const void *)self, liush_wifistrongest_forceScanCallback,
-        (__bridge CFStringRef)LiushWiFiStrongestForceScanNotification, NULL,
+        (__bridge const void *)self, wifienhancer_forceScanCallback,
+        (__bridge CFStringRef)WiFiEnhancerForceScanNotification, NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
-    self.timer = [NSTimer scheduledTimerWithTimeInterval:LiushWiFiStrongestTickInterval
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:WiFiEnhancerTickInterval
                                                   target:self
-                                                selector:@selector(liush_wifistrongest_tick:)
+                                                selector:@selector(wifienhancer_tick:)
                                                 userInfo:nil
                                                  repeats:YES];
     self.timer.tolerance = 1.0;
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-        (__bridge const void *)self, liush_wifistrongest_selfCheckCallback,
-        (__bridge CFStringRef)LiushWiFiStrongestSelfCheckNotification, NULL,
+        (__bridge const void *)self, wifienhancer_selfCheckCallback,
+        (__bridge CFStringRef)WiFiEnhancerSelfCheckNotification, NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-        (__bridge const void *)self, liush_wifistrongest_crashReportCallback,
-        (__bridge CFStringRef)LiushWiFiStrongestCrashReportNotification, NULL,
+        (__bridge const void *)self, wifienhancer_crashReportCallback,
+        (__bridge CFStringRef)WiFiEnhancerCrashReportNotification, NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
-    [LiushWiFiStrongestLog liush_wifistrongest_log:@"引擎启动 v%s，静默校验间隔 %.0fs",
-        LIUSH_WIFISTRONGEST_VERSION, LiushWiFiStrongestTickInterval];
-    [self liush_wifistrongest_selfCheck];
+    [WiFiEnhancerLog wifienhancer_log:@"引擎启动 v%s，静默校验间隔 %.0fs",
+        WIFIENHANCER_VERSION, WiFiEnhancerTickInterval];
+    [self wifienhancer_selfCheck];
 }
 
 // 一段能独立看懂的自检：即使「详细日志」是关的，也写进日志。
 // 目的是让老总只发这一段就能定位问题，不用猜。
-- (void)liush_wifistrongest_selfCheck {
-    LiushWiFiStrongestConfig *config = [LiushWiFiStrongestConfig liush_wifistrongest_shared];
-    LiushWiFiStrongestMobileWiFi *wifi = [LiushWiFiStrongestMobileWiFi liush_wifistrongest_shared];
-    BOOL enabled = [config liush_wifistrongest_isEnabled];
-    BOOL canScan = [wifi liush_wifistrongest_canScan];
+- (void)wifienhancer_selfCheck {
+    WiFiEnhancerConfig *config = [WiFiEnhancerConfig wifienhancer_shared];
+    WiFiEnhancerMobileWiFi *wifi = [WiFiEnhancerMobileWiFi wifienhancer_shared];
+    BOOL enabled = [config wifienhancer_isEnabled];
+    BOOL canScan = [wifi wifienhancer_canScan];
 
     NSString *ssid = nil;
     NSInteger rssi = 0;
     NSInteger channel = 0;
-    BOOL connected = [wifi liush_wifistrongest_readCurrentSSID:&ssid rssi:&rssi channel:&channel];
+    BOOL connected = [wifi wifienhancer_readCurrentSSID:&ssid rssi:&rssi channel:&channel];
 
-    NSInteger minGap = MAX((NSInteger)5, [config liush_wifistrongest_integerForKey:@"scanInterval" defaultValue:10]);
-    NSInteger triggerThreshold = [config liush_wifistrongest_integerForKey:@"forceThreshold" defaultValue:-75];
-    NSInteger trigger5G = [config liush_wifistrongest_integerForKey:@"triggerThreshold5G" defaultValue:-72];
-    NSInteger targetThreshold = [config liush_wifistrongest_integerForKey:@"intervalThreshold" defaultValue:-70];
-    NSInteger minDelta = [config liush_wifistrongest_integerForKey:@"minDelta" defaultValue:3];
-    NSInteger cooldown = [config liush_wifistrongest_integerForKey:@"failCooldown" defaultValue:300];
+    NSInteger minGap = MAX((NSInteger)5, [config wifienhancer_integerForKey:@"scanInterval" defaultValue:10]);
+    NSInteger triggerThreshold = [config wifienhancer_integerForKey:@"forceThreshold" defaultValue:-75];
+    NSInteger trigger5G = [config wifienhancer_integerForKey:@"triggerThreshold5G" defaultValue:-72];
+    NSInteger targetThreshold = [config wifienhancer_integerForKey:@"intervalThreshold" defaultValue:-70];
+    NSInteger minDelta = [config wifienhancer_integerForKey:@"minDelta" defaultValue:3];
+    NSInteger cooldown = [config wifienhancer_integerForKey:@"failCooldown" defaultValue:300];
 
-    [LiushWiFiStrongestLog liush_wifistrongest_log:@"==== 自检 v%s · 进程 %@ ====",
-        LIUSH_WIFISTRONGEST_VERSION, [[NSProcessInfo processInfo] processName]];
-    [LiushWiFiStrongestLog liush_wifistrongest_log:@"总开关：%@",
+    [WiFiEnhancerLog wifienhancer_log:@"==== 自检 v%s · 进程 %@ ====",
+        WIFIENHANCER_VERSION, [[NSProcessInfo processInfo] processName]];
+    [WiFiEnhancerLog wifienhancer_log:@"总开关：%@",
         enabled ? @"已启用" : @"已关闭（设置里打开「启用插件」后才会工作）"];
-    [LiushWiFiStrongestLog liush_wifistrongest_log:@"扫描能力：%@ | %@",
-        canScan ? @"可用" : @"不可用", [wifi liush_wifistrongest_diagnostic]];
-    [LiushWiFiStrongestLog liush_wifistrongest_log:@"当前网络：%@",
+    [WiFiEnhancerLog wifienhancer_log:@"扫描能力：%@ | %@",
+        canScan ? @"可用" : @"不可用", [wifi wifienhancer_diagnostic]];
+    [WiFiEnhancerLog wifienhancer_log:@"当前网络：%@",
         connected ? [NSString stringWithFormat:@"%@ %lddBm 信道 %ld", ssid, (long)rssi, (long)channel]
                   : @"未连接"];
-    [LiushWiFiStrongestLog liush_wifistrongest_log:
+    [WiFiEnhancerLog wifienhancer_log:
         @"参数：2.4G触发阈值 %ld | 5G触发阈值 %ld（连续2针确认） | 目标阈值 %ld | 最短扫描间隔 %lds | 最小差值 %ld | 失败冷却 %lds | 白名单 %lu 个 | 5G偏好 %@ | 未连接自动连 %@ | 锁屏跳过 %@ | 详细日志 %@",
         (long)triggerThreshold, (long)trigger5G, (long)targetThreshold, (long)minGap, (long)minDelta, (long)cooldown,
-        (unsigned long)[config liush_wifistrongest_whitelist].count,
-        [config liush_wifistrongest_prefer5G] ? @"开" : @"关",
-        [config liush_wifistrongest_boolForKey:@"autoJoinWhenDisconnected" defaultValue:NO] ? @"开" : @"关",
-        [config liush_wifistrongest_skipWhenLocked] ? @"开" : @"关",
-        [config liush_wifistrongest_debugLog] ? @"开" : @"关"];
+        (unsigned long)[config wifienhancer_whitelist].count,
+        [config wifienhancer_prefer5G] ? @"开" : @"关",
+        [config wifienhancer_boolForKey:@"autoJoinWhenDisconnected" defaultValue:NO] ? @"开" : @"关",
+        [config wifienhancer_skipWhenLocked] ? @"开" : @"关",
+        [config wifienhancer_debugLog] ? @"开" : @"关"];
 
     if (!canScan) {
-        [LiushWiFiStrongestLog liush_wifistrongest_log:
+        [WiFiEnhancerLog wifienhancer_log:
             @"结论：扫描与切换不可用（缺 wlan entitlement 或私有符号），只能给只读信号。"];
     } else if (!enabled) {
-        [LiushWiFiStrongestLog liush_wifistrongest_log:@"结论：能力正常，但总开关关着，本轮不会扫描。"];
+        [WiFiEnhancerLog wifienhancer_log:@"结论：能力正常，但总开关关着，本轮不会扫描。"];
     } else {
-        [LiushWiFiStrongestLog liush_wifistrongest_log:@"结论：能力与开关都正常，2.4G 跌破 %lddBm / 5G 跌破 %lddBm 才扫描，目标阈值 %lddBm。",
+        [WiFiEnhancerLog wifienhancer_log:@"结论：能力与开关都正常，2.4G 跌破 %lddBm / 5G 跌破 %lddBm 才扫描，目标阈值 %lddBm。",
         (long)triggerThreshold, (long)trigger5G, (long)targetThreshold];
     }
-    [LiushWiFiStrongestLog liush_wifistrongest_log:@"==== 自检结束 ===="];
+    [WiFiEnhancerLog wifienhancer_log:@"==== 自检结束 ===="];
 }
 
 // 同一个原因只写一次，除非中途真的做过动作（做动作时会把 lastReason 清空）。
-- (void)liush_wifistrongest_note:(NSString *)reason {
+- (void)wifienhancer_note:(NSString *)reason {
     if (reason.length == 0) return;
     if (self.lastReason && [self.lastReason isEqualToString:reason]) return;
     self.lastReason = reason;
-    [LiushWiFiStrongestLog liush_wifistrongest_log:@"%@", reason];
+    [WiFiEnhancerLog wifienhancer_log:@"%@", reason];
 }
 
-- (void)liush_wifistrongest_reloadTimer {
+- (void)wifienhancer_reloadTimer {
     // 间隔完全由配置驱动，定时器保持静默节拍，无需重建。
 }
 
 // v5.3.5：面板点「复制崩溃日志」后兜底通道——面板自己读不到时，
 // 发通知让 SpringBoard 抓一份写盘，面板再读这个文件。
-- (void)liush_wifistrongest_collectCrashReports {
-    NSString *text = LiushWiFiStrongestCollectCrashReports();
+- (void)wifienhancer_collectCrashReports {
+    NSString *text = WiFiEnhancerCollectCrashReports();
     if (text.length == 0) {
         text = @"（SpringBoard 侧未读到崩溃日志：近 7 天没有 .ips 文件，或沙盒不允许读取崩溃目录）";
     }
-    NSString *path = liush_wifistrongest_crashReportOutputPath();
+    NSString *path = wifienhancer_crashReportOutputPath();
     [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
                               withIntermediateDirectories:YES attributes:nil error:NULL];
     [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 }
 
-- (void)liush_wifistrongest_forceScan {
-    [LiushWiFiStrongestLog liush_wifistrongest_log:@"收到手动扫描请求"];
-    [self liush_wifistrongest_enqueueForced:YES];
+- (void)wifienhancer_forceScan {
+    [WiFiEnhancerLog wifienhancer_log:@"收到手动扫描请求"];
+    [self wifienhancer_enqueueForced:YES];
 }
 
-- (void)liush_wifistrongest_tick:(NSTimer *)timer {
-    LiushWiFiStrongestConfig *config = [LiushWiFiStrongestConfig liush_wifistrongest_shared];
+- (void)wifienhancer_tick:(NSTimer *)timer {
+    WiFiEnhancerConfig *config = [WiFiEnhancerConfig wifienhancer_shared];
     // 解锁瞬间重置「未连接自动连」的尝试计数，给新一轮 3 次机会。
-    BOOL locked = [self liush_wifistrongest_screenIsLocked];
+    BOOL locked = [self wifienhancer_screenIsLocked];
     if (self.wasLocked && !locked && self.unconnectedAttempts > 0) {
         self.unconnectedAttempts = 0;
-        [LiushWiFiStrongestLog liush_wifistrongest_log:@"解锁：未连接自动连的 3 次尝试额度已重置"];
+        [WiFiEnhancerLog wifienhancer_log:@"解锁：未连接自动连的 3 次尝试额度已重置"];
     }
     self.wasLocked = locked;
-    if (![config liush_wifistrongest_isEnabled]) {
-        [self liush_wifistrongest_note:@"节拍暂停：总开关未启用（设置 → WiFi 择优切换 → 启用插件）"];
+    if (![config wifienhancer_isEnabled]) {
+        [self wifienhancer_note:@"节拍暂停：总开关未启用（设置 → WiFi 择优切换 → 启用插件）"];
         return;
     }
-    if ([config liush_wifistrongest_skipWhenLocked] && [self liush_wifistrongest_screenIsLocked]) {
-        [self liush_wifistrongest_note:@"节拍暂停：锁屏中（可关掉「锁屏时不扫描」）"];
+    if ([config wifienhancer_skipWhenLocked] && [self wifienhancer_screenIsLocked]) {
+        [self wifienhancer_note:@"节拍暂停：锁屏中（可关掉「锁屏时不扫描」）"];
         return;
     }
     // v5.3.10：关联后 45 秒是崩溃高危窗口（15:32 / 17:12 两次实证：切换下发后
     // 下一拍去读当前网络就 respring）。期间一切 MobileWiFi 调用全停，连「读当前
     // 网络」都不做，只写日志等安定。
     if (self.associationGraceUntil && [self.associationGraceUntil timeIntervalSinceNow] > 0) {
-        [self liush_wifistrongest_note:@"关联过渡期保护中（45 秒），暂停一切 WiFi 读取与判定"];
+        [self wifienhancer_note:@"关联过渡期保护中（45 秒），暂停一切 WiFi 读取与判定"];
         return;
     }
     self.tickCount += 1;
     if (self.tickCount % 60 == 0) {
-        LiushWiFiStrongestMobileWiFi *wifi = [LiushWiFiStrongestMobileWiFi liush_wifistrongest_shared];
+        WiFiEnhancerMobileWiFi *wifi = [WiFiEnhancerMobileWiFi wifienhancer_shared];
         NSString *ssid = nil;
         NSInteger rssi = 0;
         NSInteger channel = 0;
-        BOOL connected = [wifi liush_wifistrongest_readCurrentSSID:&ssid rssi:&rssi channel:&channel];
-        [LiushWiFiStrongestLog liush_wifistrongest_log:@"心跳：%@ | 上次扫描见到 %ld 个网络",
+        BOOL connected = [wifi wifienhancer_readCurrentSSID:&ssid rssi:&rssi channel:&channel];
+        [WiFiEnhancerLog wifienhancer_log:@"心跳：%@ | 上次扫描见到 %ld 个网络",
             connected ? [NSString stringWithFormat:@"%@ %lddBm", ssid, (long)rssi] : @"未连接",
             (long)self.lastScanCount];
     }
-    [self liush_wifistrongest_enqueueForced:NO];
+    [self wifienhancer_enqueueForced:NO];
 }
 
-- (void)liush_wifistrongest_enqueueForced:(BOOL)forced {
+- (void)wifienhancer_enqueueForced:(BOOL)forced {
     if (self.busy) {
         // 手动扫描不能被丢掉：排到本轮结束后立刻执行。
         if (forced) {
             self.pendingForced = YES;
-            [LiushWiFiStrongestLog liush_wifistrongest_log:@"正在判定中，本次手动扫描已排队"];
+            [WiFiEnhancerLog wifienhancer_log:@"正在判定中，本次手动扫描已排队"];
         }
         return;
     }
     self.busy = YES;
-    __weak LiushWiFiStrongestEngine *weakSelf = self;
+    __weak WiFiEnhancerEngine *weakSelf = self;
     dispatch_async(self.queue, ^{
-        LiushWiFiStrongestEngine *strongSelf = weakSelf;
+        WiFiEnhancerEngine *strongSelf = weakSelf;
         if (!strongSelf) return;
         @autoreleasepool {
-            [strongSelf liush_wifistrongest_evaluateForced:forced];
+            [strongSelf wifienhancer_evaluateForced:forced];
         }
         strongSelf.busy = NO;
         if (strongSelf.pendingForced) {
             strongSelf.pendingForced = NO;
-            [strongSelf liush_wifistrongest_enqueueForced:YES];
+            [strongSelf wifienhancer_enqueueForced:YES];
         }
     });
 }
 
-- (BOOL)liush_wifistrongest_screenIsLocked {
+- (BOOL)wifienhancer_screenIsLocked {
     Class lockClass = NSClassFromString(@"SBLockScreenManager");
     if (lockClass && [lockClass respondsToSelector:@selector(sharedInstance)]) {
         id manager = ((id (*)(id, SEL))objc_msgSend)(lockClass, @selector(sharedInstance));
@@ -319,7 +319,7 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     return NO;
 }
 
-- (BOOL)liush_wifistrongest_cooldownActiveFor:(NSString *)ssid {
+- (BOOL)wifienhancer_cooldownActiveFor:(NSString *)ssid {
     NSDate *until = self.cooldowns[ssid];
     if (!until) return NO;
     if ([until timeIntervalSinceNow] > 0) return YES;
@@ -327,7 +327,7 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     return NO;
 }
 
-// v5.4.0：切换执行移出 SpringBoard —— posix_spawn 拉起包内独立执行体 wienhancer
+// v5.4.0：切换执行移出 SpringBoard —— posix_spawn 拉起包内独立执行体 wifienhancer
 // （持 com.apple.wifi.manager-access，直接链接 MobileWiFi 做扫描+关联），
 // 本进程内不再调用任何关联 API。三次实证：SpringBoard 内关联，过渡期必崩；
 // wifiutil 十年生产验证的就是「独立进程持 entitlement 执行」这套架构。
@@ -337,24 +337,24 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
 // 主路径，只在「没有跨 SSID 候选」且当前信号长期深陷时，从同名扫描结果里挑显著更优
 // 的 BSSID 交给 helper 指定关联（系统自选不保证挑对）。四重防蹦：深水线以下 +
 // 持续 ≥30s（墙钟计时，60s 空扫退避会顺延，可接受）+ 同名有优 ≥8dB 的 AP + 兜底冷却。
-- (NSDictionary *)liush_wifistrongest_meshRescueCandidate:(LiushWiFiStrongestConfig *)config
+- (NSDictionary *)wifienhancer_meshRescueCandidate:(WiFiEnhancerConfig *)config
                                                  networks:(NSArray<NSDictionary *> *)networks
                                                currentSSID:(NSString *)currentSSID
                                                currentRSSI:(NSInteger)currentRSSI
                                                   prefer5G:(BOOL)prefer5G
                                              prefer5GBonus:(NSInteger)prefer5GBonus {
-    if (![config liush_wifistrongest_boolForKey:@"sameMeshRescueEnabled" defaultValue:YES]) {
+    if (![config wifienhancer_boolForKey:@"sameMeshRescueEnabled" defaultValue:YES]) {
         self.sameMeshLowSince = nil;
         return nil;
     }
-    NSInteger deepLine = [config liush_wifistrongest_integerForKey:@"sameMeshRescueRSSI"
+    NSInteger deepLine = [config wifienhancer_integerForKey:@"sameMeshRescueRSSI"
                                                        defaultValue:-78];
     NSInteger holdSeconds = MAX((NSInteger)10,
-        [config liush_wifistrongest_integerForKey:@"sameMeshRescueHold" defaultValue:30]);
+        [config wifienhancer_integerForKey:@"sameMeshRescueHold" defaultValue:30]);
     NSInteger minImprove = MAX((NSInteger)3,
-        [config liush_wifistrongest_integerForKey:@"sameMeshRescueMinImprove" defaultValue:8]);
+        [config wifienhancer_integerForKey:@"sameMeshRescueMinImprove" defaultValue:8]);
     NSInteger rescueCooldown = MAX((NSInteger)60,
-        [config liush_wifistrongest_integerForKey:@"sameMeshRescueCooldown" defaultValue:600]);
+        [config wifienhancer_integerForKey:@"sameMeshRescueCooldown" defaultValue:600]);
 
     if (self.lastMeshRescueAt &&
         -[self.lastMeshRescueAt timeIntervalSinceNow] < (NSTimeInterval)rescueCooldown) {
@@ -366,7 +366,7 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     }
     if (!self.sameMeshLowSince) {
         self.sameMeshLowSince = [NSDate date];
-        [LiushWiFiStrongestLog liush_wifistrongest_log:
+        [WiFiEnhancerLog wifienhancer_log:
             @"同名兜底：信号 %lddBm 低于深水线 %lddBm，开始 %lds 持续观察（期间 iOS 自己漫游好转就作罢）",
             (long)currentRSSI, (long)deepLine, (long)holdSeconds];
         return nil;
@@ -383,21 +383,21 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
         NSInteger candidateRSSI = [network[@"rssi"] integerValue];
         if (candidateRSSI >= 0 || candidateRSSI <= -100) continue;
         if (candidateRSSI < currentRSSI + minImprove) continue;  // 必须显著更优；当前 AP 自身不可能比自己好 8dB，天然排除
-        double score = liush_wifistrongest_quality(candidateRSSI)
+        double score = wifienhancer_quality(candidateRSSI)
             + ((prefer5G && [network[@"is5g"] boolValue]) ? prefer5GBonus * 0.5 : 0.0);
         if (score > bestScore) { bestScore = score; bestMesh = network; }
     }
     return bestMesh;
 }
 
-- (BOOL)liush_wifistrongest_executeSwitchViaHelper:(NSString *)ssid bssid:(NSString *)bssid {
-    NSString *binary = liush_wifistrongest_helperBinaryPath();
+- (BOOL)wifienhancer_executeSwitchViaHelper:(NSString *)ssid bssid:(NSString *)bssid {
+    NSString *binary = wifienhancer_helperBinaryPath();
     if (binary.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:binary]) {
-        [LiushWiFiStrongestLog liush_wifistrongest_log:@"切换中止：独立工具不存在（%@）", binary];
+        [WiFiEnhancerLog wifienhancer_log:@"切换中止：独立工具不存在（%@）", binary];
         return NO;
     }
     // 先清旧结果，防止读到上一次切换留下的文件。
-    remove([liush_wifistrongest_helperResultPath() fileSystemRepresentation]);
+    remove([wifienhancer_helperResultPath() fileSystemRepresentation]);
 
     const char *path = [binary fileSystemRepresentation];
     // v5.4.3：第 4 参为目标 BSSID（同名兜底用）；空串 = 不指定，系统自选。
@@ -412,10 +412,10 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     int rc = posix_spawn(&pid, path, &actions, NULL, (char *const *)args, environ);
     posix_spawn_file_actions_destroy(&actions);
     if (rc != 0 || pid <= 0) {
-        [LiushWiFiStrongestLog liush_wifistrongest_log:@"切换中止：posix_spawn 失败 rc=%d", rc];
+        [WiFiEnhancerLog wifienhancer_log:@"切换中止：posix_spawn 失败 rc=%d", rc];
         return NO;
     }
-    [LiushWiFiStrongestLog liush_wifistrongest_log:
+    [WiFiEnhancerLog wifienhancer_log:
         @"切换执行已移交独立工具（pid %d%@）：SpringBoard 内不再直接调关联 API",
         (int)pid, (bssid.length > 0) ? [NSString stringWithFormat:@"，指定 BSSID %@", bssid] : @""];
 
@@ -431,53 +431,53 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     if (!exited) {
         kill(pid, SIGKILL);
         waitpid(pid, &status, 0);
-        [LiushWiFiStrongestLog liush_wifistrongest_log:@"独立工具 35s 未退出，已强制结束（结果按失败处理）"];
+        [WiFiEnhancerLog wifienhancer_log:@"独立工具 35s 未退出，已强制结束（结果按失败处理）"];
         return NO;
     }
     int exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-    [LiushWiFiStrongestLog liush_wifistrongest_verbose:@"独立工具退出码 %d，读取结果文件", exitCode];
+    [WiFiEnhancerLog wifienhancer_verbose:@"独立工具退出码 %d，读取结果文件", exitCode];
 
     // 业务成败以结果文件为准（helper 的业务 code 在文件里，退出码只做参考）。
-    NSDictionary *result = [NSDictionary dictionaryWithContentsOfFile:liush_wifistrongest_helperResultPath()];
+    NSDictionary *result = [NSDictionary dictionaryWithContentsOfFile:wifienhancer_helperResultPath()];
     NSInteger helperCode = [result[@"code"] isKindOfClass:[NSNumber class]] ? [result[@"code"] integerValue] : -999;
     NSString *helperSSID = result[@"ssid"];
     BOOL ok = (helperCode == 0)
         && [helperSSID isKindOfClass:[NSString class]]
         && [helperSSID isEqualToString:ssid];
     if (ok) {
-        [LiushWiFiStrongestLog liush_wifistrongest_log:
+        [WiFiEnhancerLog wifienhancer_log:
             @"独立工具回报：关联 %@ 成功（%@）", ssid, result[@"detail"] ?: @""];
     } else {
-        [LiushWiFiStrongestLog liush_wifistrongest_log:
+        [WiFiEnhancerLog wifienhancer_log:
             @"独立工具回报：关联 %@ 失败 code=%ld（%@）", ssid, (long)helperCode, result[@"detail"] ?: @"无结果文件"];
     }
     return ok;
 }
 
-- (void)liush_wifistrongest_evaluateForced:(BOOL)forced {
-    LiushWiFiStrongestConfig *config = [LiushWiFiStrongestConfig liush_wifistrongest_shared];
-    if (![config liush_wifistrongest_isEnabled]) {
+- (void)wifienhancer_evaluateForced:(BOOL)forced {
+    WiFiEnhancerConfig *config = [WiFiEnhancerConfig wifienhancer_shared];
+    if (![config wifienhancer_isEnabled]) {
         // 停用时也留一份快照，面板能明确显示「插件已停用」而不是空白。
-        LiushWiFiStrongestMobileWiFi *idle = [LiushWiFiStrongestMobileWiFi liush_wifistrongest_shared];
-        NSMutableDictionary *snapshot = [[idle liush_wifistrongest_snapshot] mutableCopy];
+        WiFiEnhancerMobileWiFi *idle = [WiFiEnhancerMobileWiFi wifienhancer_shared];
+        NSMutableDictionary *snapshot = [[idle wifienhancer_snapshot] mutableCopy];
         if (snapshot) {
             snapshot[@"note"] = @"插件已停用，未执行扫描";
-            liush_wifistrongest_writeSnapshot(snapshot);
+            wifienhancer_writeSnapshot(snapshot);
         }
-        [self liush_wifistrongest_note:@"判定跳过：总开关未启用（设置 → WiFi 择优切换 → 启用插件）"];
+        [self wifienhancer_note:@"判定跳过：总开关未启用（设置 → WiFi 择优切换 → 启用插件）"];
         return;
     }
 
-    LiushWiFiStrongestMobileWiFi *wifi = [LiushWiFiStrongestMobileWiFi liush_wifistrongest_shared];
+    WiFiEnhancerMobileWiFi *wifi = [WiFiEnhancerMobileWiFi wifienhancer_shared];
     // v5.3.10：过渡期保护对手动扫描同样生效——关联刚下发就摸 MobileWiFi 是崩溃窗口。
     if (self.associationGraceUntil && [self.associationGraceUntil timeIntervalSinceNow] > 0) {
-        [self liush_wifistrongest_note:@"关联过渡期保护中（45 秒），手动扫描已顺延到保护结束"];
+        [self wifienhancer_note:@"关联过渡期保护中（45 秒），手动扫描已顺延到保护结束"];
         return;
     }
     NSString *currentSSID = nil;
     NSInteger currentRSSI = 0;
     NSInteger currentChannel = 0;
-    BOOL connected = [wifi liush_wifistrongest_readCurrentSSID:&currentSSID
+    BOOL connected = [wifi wifienhancer_readCurrentSSID:&currentSSID
                                                        rssi:&currentRSSI
                                                     channel:&currentChannel];
 
@@ -490,25 +490,25 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
         self.sameMeshLowSince = nil;  // v5.4.3：换了网络，同名兜底观察无意义，清零
     }
 
-    NSInteger minGap = MAX((NSInteger)5, [config liush_wifistrongest_integerForKey:@"scanInterval"
+    NSInteger minGap = MAX((NSInteger)5, [config wifienhancer_integerForKey:@"scanInterval"
                                                                      defaultValue:10]);
-    NSInteger triggerThreshold = [config liush_wifistrongest_integerForKey:@"forceThreshold"
+    NSInteger triggerThreshold = [config wifienhancer_integerForKey:@"forceThreshold"
                                                           defaultValue:-75];
-    NSInteger trigger5G = [config liush_wifistrongest_integerForKey:@"triggerThreshold5G"
+    NSInteger trigger5G = [config wifienhancer_integerForKey:@"triggerThreshold5G"
                                                           defaultValue:-72];
-    NSInteger targetThreshold = [config liush_wifistrongest_integerForKey:@"intervalThreshold"
+    NSInteger targetThreshold = [config wifienhancer_integerForKey:@"intervalThreshold"
                                                          defaultValue:-70];
 
-    if (self.lastSwitch && -[self.lastSwitch timeIntervalSinceNow] < LiushWiFiStrongestPostSwitchQuiet) {
-        [self liush_wifistrongest_note:@"判定跳过：刚切换过，静默 20s 等网络稳定"];
+    if (self.lastSwitch && -[self.lastSwitch timeIntervalSinceNow] < WiFiEnhancerPostSwitchQuiet) {
+        [self wifienhancer_note:@"判定跳过：刚切换过，静默 20s 等网络稳定"];
         return;
     }
-    BOOL autoJoin = [config liush_wifistrongest_boolForKey:@"autoJoinWhenDisconnected" defaultValue:NO];
+    BOOL autoJoin = [config wifienhancer_boolForKey:@"autoJoinWhenDisconnected" defaultValue:NO];
     (void)autoJoin;  // 未连接一律不扫，开关暂时无效（防崩溃）
     // v5.3.0 实证：未连接状态下执行扫描会让 SpringBoard 崩进安全模式。
     // v5.3.1 起：未连接一律不扫——手动扫描和自动连都拦住，从根上避开这条路径。
     if (!connected) {
-        [self liush_wifistrongest_note:
+        [self wifienhancer_note:
             @"未连接 WiFi，不扫描（含手动扫描）：此状态下扫描会触发 SpringBoard 安全模式"];
         return;
     }
@@ -516,7 +516,7 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     // v5.3.4 铁闸：切网后 30 秒冷静期，无论自动/手动一律不扫，让系统把关联做完。
     if (self.lastNetworkChangeAt &&
         -[self.lastNetworkChangeAt timeIntervalSinceNow] < 30.0) {
-        [self liush_wifistrongest_note:@"刚发生切网/连断变化，30 秒冷静期内不扫描（等系统安定，防崩）"];
+        [self wifienhancer_note:@"刚发生切网/连断变化，30 秒冷静期内不扫描（等系统安定，防崩）"];
         return;
     }
     // 触发阈值按当前连接网络的频段取；5G 读数抖，连续 2 针都低于才真扫。
@@ -538,13 +538,13 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
         if (!needScan) {
             self.sameMeshLowSince = nil;  // v5.4.3：信号回到触发线以上（必高于深水线），兜底观察清零
             // 固定文案（不带实时信号值），note 去重才生效，只在跨阈值时写一条；信号值看心跳/自检。
-            [self liush_wifistrongest_note:[NSString stringWithFormat:
+            [self wifienhancer_note:[NSString stringWithFormat:
                 @"当前信号不低于 %@ 触发阈值 %lddBm，不扫描",
                 is5G ? @"5G" : @"2.4G", (long)trigger]];
             return;
         }
         if (is5G && self.lowStreak5G < 2) {
-            [self liush_wifistrongest_note:
+            [self wifienhancer_note:
                 @"5G 信号低于触发阈值，等第 2 针确认（10 秒内）"];
             return;
         }
@@ -556,26 +556,26 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
         // v5.3.4：上一轮扫完一个候选都没有，60 秒内别再锤（防连环扫描，省电+降崩风险）。
         if (self.lastEmptyScanAt &&
             -[self.lastEmptyScanAt timeIntervalSinceNow] < 60.0) {
-            [self liush_wifistrongest_note:@"上一轮扫描没有可切换的候选，60 秒后再试"];
+            [self wifienhancer_note:@"上一轮扫描没有可切换的候选，60 秒后再试"];
             return;
         }
         // 未连接自动连：每轮解锁最多 3 次，防无限扫。
         if (!connected && self.unconnectedAttempts >= 3) {
-            [self liush_wifistrongest_note:
+            [self wifienhancer_note:
                 @"未连接自动连：本轮 3 次尝试已用完，暂停扫描，解锁后重置"];
             return;
         }
     }
     self.lowStreak5G = 0;
 
-    if (![wifi liush_wifistrongest_canScan]) {
-        [self liush_wifistrongest_note:[NSString stringWithFormat:
-            @"判定中止：无法扫描（%@），只更新只读信息", [wifi liush_wifistrongest_diagnostic]]];
+    if (![wifi wifienhancer_canScan]) {
+        [self wifienhancer_note:[NSString stringWithFormat:
+            @"判定中止：无法扫描（%@），只更新只读信息", [wifi wifienhancer_diagnostic]]];
         self.lastEvaluation = [NSDate date];
-        NSMutableDictionary *snapshot = [[wifi liush_wifistrongest_snapshot] mutableCopy];
+        NSMutableDictionary *snapshot = [[wifi wifienhancer_snapshot] mutableCopy];
         if (snapshot) {
             snapshot[@"note"] = @"无法扫描：缺少 wlan entitlement 或私有符号，以下仅为降级只读信息";
-            liush_wifistrongest_writeSnapshot(snapshot);
+            wifienhancer_writeSnapshot(snapshot);
         }
         return;
     }
@@ -584,31 +584,31 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
 
     NSArray<NSDictionary *> *networks = nil;
     @try {
-        networks = [wifi liush_wifistrongest_scanNetworks];
+        networks = [wifi wifienhancer_scanNetworks];
     } @catch (NSException *exception) {
-        [LiushWiFiStrongestLog liush_wifistrongest_log:@"扫描阶段异常：%@", exception];
+        [WiFiEnhancerLog wifienhancer_log:@"扫描阶段异常：%@", exception];
         networks = @[];
     }
     self.lastScanCount = (NSInteger)networks.count;
     self.lastReason = nil;  // 真的扫过了，允许下一次如实记录“为什么没切”
     if (forced || networks.count != previousCount) {
-        [LiushWiFiStrongestLog liush_wifistrongest_log:@"扫描：%lu 个网络 | 当前 %@ %lddBm 信道 %ld（%@，触发阈值 %ld）",
+        [WiFiEnhancerLog wifienhancer_log:@"扫描：%lu 个网络 | 当前 %@ %lddBm 信道 %ld（%@，触发阈值 %ld）",
             (unsigned long)networks.count, (currentSSID ?: @"未连接"),
             (long)currentRSSI, (long)currentChannel,
             (currentChannel > 14 ? @"5G" : @"2.4G"),
             (long)(connected ? (currentChannel > 14 ? trigger5G : triggerThreshold) : 0)];
     }
-    liush_wifistrongest_writeSnapshot([wifi liush_wifistrongest_snapshot]);
+    wifienhancer_writeSnapshot([wifi wifienhancer_snapshot]);
 
-    BOOL prefer5G = [config liush_wifistrongest_prefer5G];
-    NSInteger prefer5GBonus = [config liush_wifistrongest_integerForKey:@"prefer5GMaxDiff" defaultValue:15];
-    NSInteger minDelta = [config liush_wifistrongest_integerForKey:@"minDelta" defaultValue:3];
-    NSArray<NSString *> *whitelist = [config liush_wifistrongest_whitelist];
+    BOOL prefer5G = [config wifienhancer_prefer5G];
+    NSInteger prefer5GBonus = [config wifienhancer_integerForKey:@"prefer5GMaxDiff" defaultValue:15];
+    NSInteger minDelta = [config wifienhancer_integerForKey:@"minDelta" defaultValue:3];
+    NSArray<NSString *> *whitelist = [config wifienhancer_whitelist];
     // v5.3.8：白名单=优先选择不是准入门槛，列表内的候选额外加分压过非白名单。
-    double whitelistBonus = (double)[config liush_wifistrongest_integerForKey:@"whitelistBonus" defaultValue:20];
+    double whitelistBonus = (double)[config wifienhancer_integerForKey:@"whitelistBonus" defaultValue:20];
 
     double currentScore = connected
-        ? liush_wifistrongest_quality(currentRSSI)
+        ? wifienhancer_quality(currentRSSI)
             + ((prefer5G && currentChannel > 14) ? prefer5GBonus * 0.5 : 0.0)
         : -1.0;
 
@@ -618,12 +618,12 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
         NSString *candidateSSID = network[@"ssid"];
         if (candidateSSID.length == 0) continue;
         if (connected && [candidateSSID isEqualToString:currentSSID]) continue;
-        if ([self liush_wifistrongest_cooldownActiveFor:candidateSSID]) continue;
+        if ([self wifienhancer_cooldownActiveFor:candidateSSID]) continue;
         NSInteger candidateRSSI = [network[@"rssi"] integerValue];
         if (candidateRSSI >= 0 || candidateRSSI <= -100) continue;
         // 只切到信号高于目标阈值的网络；弱于目标阈值的直接不考虑。
         if (candidateRSSI < targetThreshold) continue;
-        double score = liush_wifistrongest_quality(candidateRSSI)
+        double score = wifienhancer_quality(candidateRSSI)
             + ((prefer5G && [network[@"is5g"] boolValue]) ? prefer5GBonus * 0.5 : 0.0)
             + (whitelist.count > 0 && [whitelist containsObject:candidateSSID] ? whitelistBonus : 0.0);
         if (score > bestScore) {
@@ -635,7 +635,7 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     NSDictionary *meshBest = nil;
     if (!best && connected) {
         // v5.4.3：跨 SSID 没有候选时，评估同名兜底（不满足条件返回 nil，主路径零影响）
-        meshBest = [self liush_wifistrongest_meshRescueCandidate:config
+        meshBest = [self wifienhancer_meshRescueCandidate:config
                                                         networks:networks
                                                       currentSSID:currentSSID
                                                       currentRSSI:currentRSSI
@@ -644,7 +644,7 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     }
     if (!best && !meshBest) {
         self.lastEmptyScanAt = [NSDate date];  // v5.3.4：空手而归，60 秒退避
-        [self liush_wifistrongest_note:[NSString stringWithFormat:
+        [self wifienhancer_note:[NSString stringWithFormat:
             @"判定跳过：没有可切换的候选（可见 %lu 个，被同 SSID/冷却过滤 %lu 个，其余低于目标阈值）",
             (unsigned long)networks.count,
             (unsigned long)MAX((NSInteger)0, (NSInteger)networks.count - (connected ? 1 : 0))]];
@@ -656,13 +656,13 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
         NSString *meshBSSID = meshBest[@"bssid"];
         if (![meshBSSID isKindOfClass:[NSString class]] || meshBSSID.length == 0) {
             self.lastEmptyScanAt = [NSDate date];
-            [self liush_wifistrongest_note:@"同名兜底跳过：扫描结果缺 BSSID（私有符号不可用），无法指定关联"];
+            [self wifienhancer_note:@"同名兜底跳过：扫描结果缺 BSSID（私有符号不可用），无法指定关联"];
             return;
         }
         self.lastMeshRescueAt = [NSDate date];
         self.sameMeshLowSince = nil;
         NSInteger meshRSSI = [meshBest[@"rssi"] integerValue];
-        [LiushWiFiStrongestLog liush_wifistrongest_log:
+        [WiFiEnhancerLog wifienhancer_log:
             @"同名兜底切换：%@ %lddBm 低于深水线已满观察期 → 切同名最优 AP %@(%lddBm 信道 %@)",
             currentSSID, (long)currentRSSI, meshBSSID, (long)meshRSSI,
             ([meshBest[@"channel"] isKindOfClass:[NSNumber class]]) ? [meshBest[@"channel"] stringValue] : @"?"];
@@ -670,17 +670,17 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
         @try {
             // 45 秒全面静默与跨 SSID 主路径同款（v5.3.10 铁律：关联下发即进过渡期保护）。
             self.associationGraceUntil = [NSDate dateWithTimeIntervalSinceNow:45.0];
-            joined = [self liush_wifistrongest_executeSwitchViaHelper:currentSSID
+            joined = [self wifienhancer_executeSwitchViaHelper:currentSSID
                                                                 bssid:meshBSSID];
         } @catch (NSException *exception) {
-            [LiushWiFiStrongestLog liush_wifistrongest_log:@"切换阶段异常：%@", exception];
+            [WiFiEnhancerLog wifienhancer_log:@"切换阶段异常：%@", exception];
         }
         if (joined) {
             self.lastSwitch = [NSDate date];
-            [LiushWiFiStrongestLog liush_wifistrongest_log:
+            [WiFiEnhancerLog wifienhancer_log:
                 @"切换成功：%@（同名兜底 → %@）", currentSSID, meshBSSID];
         } else {
-            [LiushWiFiStrongestLog liush_wifistrongest_log:
+            [WiFiEnhancerLog wifienhancer_log:
                 @"同名兜底切换失败：%@ → %@（兜底冷却期内不再尝试）", currentSSID, meshBSSID];
         }
         return;
@@ -688,14 +688,14 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     self.lastEmptyScanAt = nil;  // 有候选了，解除退避
     double improvement = bestScore - currentScore;
     if (improvement < (double)minDelta) {
-        [self liush_wifistrongest_note:[NSString stringWithFormat:
+        [self wifienhancer_note:[NSString stringWithFormat:
             @"判定跳过：最优候选 %@(%lddBm) 只提升 %.1f 分，未达最小差值 %ld",
             best[@"ssid"], (long)[best[@"rssi"] integerValue], improvement, (long)minDelta]];
         return;
     }
 
     NSString *targetSSID = best[@"ssid"];
-    [LiushWiFiStrongestLog liush_wifistrongest_log:@"切换 %@(%lddBm) → %@(%lddBm)，提升 %.1f 分",
+    [WiFiEnhancerLog wifienhancer_log:@"切换 %@(%lddBm) → %@(%lddBm)，提升 %.1f 分",
         (currentSSID ?: @"未连接"), (long)currentRSSI, targetSSID,
         (long)[best[@"rssi"] integerValue], improvement];
     BOOL joined = NO;
@@ -705,19 +705,19 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
         // v5.4.0 保留（铁律 5：切网过渡期连读都不读，独立于执行在哪边）。
         self.associationGraceUntil = [NSDate dateWithTimeIntervalSinceNow:45.0];
         // v5.4.0：执行连接移出 SpringBoard——posix_spawn 独立工具，本进程不再碰关联 API。
-        joined = [self liush_wifistrongest_executeSwitchViaHelper:targetSSID bssid:nil];
+        joined = [self wifienhancer_executeSwitchViaHelper:targetSSID bssid:nil];
     } @catch (NSException *exception) {
-        [LiushWiFiStrongestLog liush_wifistrongest_log:@"切换阶段异常：%@", exception];
+        [WiFiEnhancerLog wifienhancer_log:@"切换阶段异常：%@", exception];
     }
     if (joined) {
         self.lastSwitch = [NSDate date];
         self.unconnectedAttempts = 0;
-        [LiushWiFiStrongestLog liush_wifistrongest_log:@"切换成功：%@", targetSSID];
+        [WiFiEnhancerLog wifienhancer_log:@"切换成功：%@", targetSSID];
     } else {
-        NSInteger cooldown = MAX((NSInteger)30, [config liush_wifistrongest_integerForKey:@"failCooldown"
+        NSInteger cooldown = MAX((NSInteger)30, [config wifienhancer_integerForKey:@"failCooldown"
                                                                            defaultValue:300]);
         self.cooldowns[targetSSID] = [NSDate dateWithTimeIntervalSinceNow:(NSTimeInterval)cooldown];
-        [LiushWiFiStrongestLog liush_wifistrongest_log:@"切换失败：%@，冷却 %lds", targetSSID, (long)cooldown];
+        [WiFiEnhancerLog wifienhancer_log:@"切换失败：%@，冷却 %lds", targetSSID, (long)cooldown];
         if (!connected) self.unconnectedAttempts += 1;  // 未连接时连不上，消耗一次额度
     }
 }

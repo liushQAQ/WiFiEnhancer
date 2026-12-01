@@ -11,7 +11,7 @@
 
 // theos 的 PSSpecifier.h 没暴露 userInfo（老 prefs.h 里有），
 // iOS10 那段代码要用，补个声明即可（运行时方法存在，缺失也会被 @try 兜住）。
-@interface PSSpecifier (GoodWiFiPrivate)
+@interface PSSpecifier (WiFiEnhancerPrivate)
 - (NSDictionary *)userInfo;
 @end
 
@@ -43,7 +43,7 @@ extern "C" CFStringRef WiFiNetworkGetSSID(WiFiNetworkRef network);
 @interface APNetworksController : PSListController
 - (void)scanForNetworks:(id)arg1;
 - (void)stopScanning;
-- (void)GoodWiFiFixWiFiManager;
+- (void)WiFiEnhancerFixWiFiManager;
 - (void)reloadSpecifiers;
 @end
 @interface WiFiNetwork : NSObject

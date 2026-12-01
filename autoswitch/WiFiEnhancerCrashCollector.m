@@ -1,8 +1,8 @@
-#import "LiushWiFiStrongestCrashCollector.h"
+#import "WiFiEnhancerCrashCollector.h"
 
 // 从一份 .ips 文本里提取摘要行（时间/进程/类型/原因/终止/Culprit）。
 // .ips 格式：第一行是 JSON 头，之后是 JSON 正文；老格式是纯文本，读不到就返回提示。
-static NSString *liush_wifistrongest_crashSummary(NSString *raw) {
+static NSString *wifienhancer_crashSummary(NSString *raw) {
     if (raw.length == 0) return @"（文件读取失败）";
     NSRange firstLineRange = [raw rangeOfString:@"\n"];
     NSString *headerLine = (firstLineRange.location == NSNotFound)
@@ -58,7 +58,7 @@ static NSString *liush_wifistrongest_crashSummary(NSString *raw) {
 }
 
 // 枚举崩溃目录全部 .ips，按修改时间倒序。CollectCrashReports 与分享面板共用。
-NSArray<NSDictionary *> *LiushWiFiStrongestCrashFileList(void) {
+NSArray<NSDictionary *> *WiFiEnhancerCrashFileList(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSArray *dirs = @[@"/var/mobile/Library/Logs/CrashReporter",
                       @"/var/mobile/Library/Logs/CrashReporter/Retired"];
@@ -80,20 +80,20 @@ NSArray<NSDictionary *> *LiushWiFiStrongestCrashFileList(void) {
     return files;
 }
 
-NSString *LiushWiFiStrongestCollectCrashReports(void) {
+NSString *WiFiEnhancerCollectCrashReports(void) {
     @autoreleasepool {
-        NSArray<NSDictionary *> *files = LiushWiFiStrongestCrashFileList();
+        NSArray<NSDictionary *> *files = WiFiEnhancerCrashFileList();
         if (files.count == 0) return @"";
 
         NSMutableString *out = [NSMutableString string];
         [out appendFormat:@"找到 %lu 份 .ips（全量摘要），路径：%@\n\n",
-            (unsigned long)files.count, LiushWiFiStrongestCrashDirPath()];
+            (unsigned long)files.count, WiFiEnhancerCrashDirPath()];
         for (NSUInteger i = 0; i < files.count; i++) {
             NSDictionary *f = files[i];
             NSString *raw = [NSString stringWithContentsOfFile:f[@"path"]
                                                       encoding:NSUTF8StringEncoding error:NULL];
             [out appendFormat:@"―――― [%lu] %@ ――――\n%@\n",
-                (unsigned long)(i + 1), f[@"name"], liush_wifistrongest_crashSummary(raw)];
+                (unsigned long)(i + 1), f[@"name"], wifienhancer_crashSummary(raw)];
         }
         // v5.3.6：全文优先挑最相关的——SpringBoard / WiFiFWTrap（安全模式与 WiFi 事故主角），
         // 一份都没有才退回时间最新的那份。

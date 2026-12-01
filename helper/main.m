@@ -9,7 +9,7 @@
 //   独立进程 + com.apple.wifi.manager-access entitlement + 直接链接 MobileWiFi。
 //
 // 用法：
-//   wienhancer join <ssid> [bssid]
+//   wifienhancer join <ssid> [bssid]
 // 行为：扫描 → 按 SSID 找网络（指定 BSSID 时先精确匹配同名 AP，找不到退回
 //       已存网络列表，自带凭据）→ 关联 → 把业务结果写入结果文件 →
 //       以退出码 0（成功）/ 非 0（失败）退出。
@@ -56,7 +56,7 @@ extern int WiFiNetworkGetRSSI(__liush_network_ref network);
 // 与 SpringBoard 侧约定：/var/mobile 是真实用户目录，rootless/roothide 都不加安装前缀。
 // roothide 映射与 Paths.h（tweak 侧）保持同一套 #ifdef，两端永远写同一个文件。
 static NSString *liush_helper_resultPath(void) {
-    NSString *path = @"/var/mobile/Library/Caches/com.liush.goodwifi16/helper_result.plist";
+    NSString *path = @"/var/mobile/Library/Caches/com.liush.wifienhancer/helper_result.plist";
 #ifdef THEOS_PACKAGE_SCHEME_ROOTHIDE
     return jbroot(path);
 #else
@@ -150,7 +150,7 @@ int main(int argc, char **argv) {
         liush_helper_getBSSID = (CFStringRef (*)(__liush_network_ref))
             dlsym(RTLD_DEFAULT, "WiFiNetworkGetBSSID");  // 缺失=NULL，findNetwork 自动降级
         if (argc < 3 || strcmp(argv[1], "join") != 0) {
-            liush_helper_writeResult(20, nil, @"用法: wienhancer join <ssid> [bssid]");
+            liush_helper_writeResult(20, nil, @"用法: wifienhancer join <ssid> [bssid]");
             return 2;
         }
         NSString *ssid = [NSString stringWithUTF8String:argv[2]];

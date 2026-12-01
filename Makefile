@@ -7,7 +7,7 @@ TARGET = iphone:clang:16.5:15.0
 
 include $(THEOS)/makefiles/common.mk
 
-SUBPROJECTS += goodwifihook
-SUBPROJECTS += goodwifisettings
+SUBPROJECTS += hook
+SUBPROJECTS += prefs
 
 include $(THEOS_MAKE_PATH)/aggregate.mk

@@ -1,13 +1,13 @@
-#import "GoodWiFi.h"
+#import "WiFiEnhancer.h"
 // 自动择优切换引擎（同一份 dylib 内，SpringBoard 侧运行）
-#import "LiushWiFiStrongestConfig.h"
-#import "LiushWiFiStrongestEngine.h"
+#import "WiFiEnhancerConfig.h"
+#import "WiFiEnhancerEngine.h"
 
 
 #define NSLog1(...)
 
-#define PLIST_PATH_Settings "/var/mobile/Library/Preferences/com.liush.goodwifi16.plist"
-#define GW_NOTIFY_SETTINGS "com.liush.goodwifi16/SettingsChanged"
+#define PLIST_PATH_Settings "/var/mobile/Library/Preferences/com.liush.wifienhancer.plist"
+#define WEN_NOTIFY_SETTINGS "com.liush.wifienhancer/SettingsChanged"
 
 static BOOL Enabled;
 static BOOL showKnowNetworks;
@@ -112,7 +112,7 @@ static NSString* stringForSecurityMode(int securityMode)
 // 原版直接 object_getIvar(self, class_getInstanceVariable(cls, "_signalImageView"))：
 //  iOS 16 的 WFNetworkListCell 私有 ivar 可能改名/不存在，class_getInstanceVariable 返回
 //  NULL 时 object_getIvar 会直接崩。这里改为「多候选名 + 判空 + 异常兜底」。
-static id GWIVarValue(id obj, NSArray *names)
+static id WENIVarValue(id obj, NSArray *names)
 {
 	@try {
 		if (!obj) return nil;
@@ -129,7 +129,7 @@ static id GWIVarValue(id obj, NSArray *names)
 	return nil;
 }
 
-static NSString* GWFormatRssi(WFNetworkScanRecord *net)
+static NSString* WENFormatRssi(WFNetworkScanRecord *net)
 {
 	@try {
 		return [NSString stringWithFormat:@"%lld dBm", (long long)[net rssi]];
@@ -139,7 +139,7 @@ static NSString* GWFormatRssi(WFNetworkScanRecord *net)
 }
 
 // 副标题专用短加密名：原始名（WPA-PSK/Mix、WPA2-PSK…）太长，一行放不下。
-static NSString* GWShortSecurity(int mode)
+static NSString* WENShortSecurity(int mode)
 {
 	switch(mode)
 	{
@@ -160,7 +160,7 @@ static NSString* GWShortSecurity(int mode)
 
 // 频段判定：按信道号，不看 SSID 名字（SSID 里带 "5G" 的 2.4G 热点很常见）。
 // ch 1~14 = 2.4G；15~177 = 5G；更高留给 6E。
-static NSString* GWBandString(WFNetworkScanRecord *net)
+static NSString* WENBandString(WFNetworkScanRecord *net)
 {
 	@try {
 		NSNumber *ch = [net channel];
@@ -179,7 +179,7 @@ static NSString* GWBandString(WFNetworkScanRecord *net)
 // 带空格时「-95 dBm · Ch 2 · WPA/Mix · BSSID」会超出并被折成两行。
 // 长度还有硬上限：超过 32 字符先砍加密名（锁图标已表达加密），
 // 这样即使系统标签不支持自动缩字号，也绝不会折行撑宽。
-static NSString* GWDetailString(WFNetworkScanRecord *net, NSString *rssiStr, BOOL withMac)
+static NSString* WENDetailString(WFNetworkScanRecord *net, NSString *rssiStr, BOOL withMac)
 {
 	@try {
 		NSMutableArray *parts = [NSMutableArray array];
@@ -191,7 +191,7 @@ static NSString* GWDetailString(WFNetworkScanRecord *net, NSString *rssiStr, BOO
 			if (ch) [parts addObject:[NSString stringWithFormat:@"Ch%@", ch]];
 		} @catch (NSException *e) {
 		}
-		NSString *sec = GWShortSecurity((int)[net securityMode]);
+		NSString *sec = WENShortSecurity((int)[net securityMode]);
 		if (sec.length) [parts addObject:sec];
 		if (withMac) {
 			NSString *bssid = nil;
@@ -331,7 +331,7 @@ static NSString* GWDetailString(WFNetworkScanRecord *net, NSString *rssiStr, BOO
 	return cell;	
 }
 %new
-- (void)GoodWiFiFixWiFiManager
+- (void)WiFiEnhancerFixWiFiManager
 {
 	@try {
 		static __strong UIRefreshControl *refreshControl;
@@ -362,13 +362,13 @@ static NSString* GWDetailString(WFNetworkScanRecord *net, NSString *rssiStr, BOO
 }
 - (void)scanForNetworks:(id)arg1
 {
-	[self GoodWiFiFixWiFiManager];
+	[self WiFiEnhancerFixWiFiManager];
 	%orig;
 }
 - (void)viewWillAppear:(BOOL)arg1
 {
 	%orig;
-	[self GoodWiFiFixWiFiManager];
+	[self WiFiEnhancerFixWiFiManager];
 	[self reloadSpecifiers];
 }
 - (void)viewDidLayoutSubviews
@@ -462,8 +462,8 @@ static WFNetworkScanRecord* networkForName(NSString* name)
 		// iOS 16 的 cell 内部布局和 iOS 11 不同，硬编码偏移对不上，
 		// 结果小字压住原生图标，同时和副标题里的同一份数据重复显示两次。
 		// 这里统一清理：把以前加过的小标签摘掉，信息只保留在副标题一处。
-		UIImageView* _barsView = (UIImageView *)GWIVarValue(self, @[@"_signalImageView", @"_barsImageView", @"_signalView", @"_wifiImageView"]);
-		UIImageView* _lockView = (UIImageView *)GWIVarValue(self, @[@"_lockImageView", @"_lockView", @"_secureImageView", @"_lockIconView"]);
+		UIImageView* _barsView = (UIImageView *)WENIVarValue(self, @[@"_signalImageView", @"_barsImageView", @"_signalView", @"_wifiImageView"]);
+		UIImageView* _lockView = (UIImageView *)WENIVarValue(self, @[@"_lockImageView", @"_lockView", @"_secureImageView", @"_lockIconView"]);
 		NSArray *hosts = @[ _barsView ?: (id)[NSNull null], _lockView ?: (id)[NSNull null] ];
 		for (id host in hosts) {
 			if ([host isKindOfClass:[UIView class]]) {
@@ -483,7 +483,7 @@ static WFNetworkScanRecord* networkForName(NSString* name)
 	// 不会出现文案越滚越长。
 	@try {
 		if (Enabled && self.network) {
-			NSString *detail = GWDetailString(self.network, GWFormatRssi(self.network), showMacAddress);
+			NSString *detail = WENDetailString(self.network, WENFormatRssi(self.network), showMacAddress);
 			if (detail.length && [self respondsToSelector:@selector(setSubtitle:)]) {
 				[self setSubtitle:detail];
 
@@ -493,7 +493,7 @@ static WFNetworkScanRecord* networkForName(NSString* name)
 					if ([self respondsToSelector:@selector(detailTextLabel)]) sub = self.detailTextLabel;
 				} @catch (__unused NSException *e) {
 				}
-				if (!sub) sub = (UILabel *)GWIVarValue(self, @[@"_subtitleLabel", @"_detailLabel", @"_subtitle", @"_statusLabel"]);
+				if (!sub) sub = (UILabel *)WENIVarValue(self, @[@"_subtitleLabel", @"_detailLabel", @"_subtitle", @"_statusLabel"]);
 				if ([sub isKindOfClass:[UILabel class]]) {
 					sub.numberOfLines = 1;
 					sub.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -506,8 +506,8 @@ static WFNetworkScanRecord* networkForName(NSString* name)
 			// 坐标是从图标「真实 frame」换算到 contentView 系得到的，不是 iOS11 那套
 			// 硬编码偏移——所以不会再压到原生图标上；下面放不开就自动翻到图标上方。
 			// 全表只有这一处显示频段，副标题里不再重复。
-			UIImageView *bar = (UIImageView *)GWIVarValue(self, @[@"_signalImageView", @"_barsImageView", @"_signalView", @"_wifiImageView"]);
-			NSString *bandText = GWBandString(self.network);
+			UIImageView *bar = (UIImageView *)WENIVarValue(self, @[@"_signalImageView", @"_barsImageView", @"_signalView", @"_wifiImageView"]);
+			NSString *bandText = WENBandString(self.network);
 			UILabel *band = (UILabel *)[self.contentView viewWithTag:4460];
 			if (bar && bar.superview && bandText.length) {
 				if (!band) {
@@ -711,7 +711,7 @@ static WFNetworkListController* currDelegate;
 
 
 
-static void settingsChangedGoodWiFi(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo)
+static void settingsChangedWiFiEnhancer(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo)
 {
 	@autoreleasepool {
 		NSDictionary *Prefs = [[[NSDictionary alloc] initWithContentsOfFile:@PLIST_PATH_Settings]?:@{} copy];
@@ -722,26 +722,46 @@ static void settingsChangedGoodWiFi(CFNotificationCenterRef center, void *observ
 	}
 }
 
+// 自动择优切换的启动入口（只对 SpringBoard 生效：Preferences 进程里没有 SpringBoard 类，
+// Logos 挂不上也不会报错）。老工程 v5.4.3 就是「这条 + 下面的定时兜底」双保险，
+// 少一条就会在某些重启路径上不启动。
+// 单独成组：本文件里有多个分组，顶层 hook 是否自动初始化依赖 Logos 版本行为，
+// 显式 init 才不会在改过 Logos 的环境里静默失效。
+%group SBEngine
+
+%hook SpringBoard
+
+- (void)applicationDidFinishLaunching:(id)application {
+	%orig;
+	[[WiFiEnhancerEngine wifienhancer_shared] wifienhancer_start];
+}
+
+%end
+
+%end // end Group SBEngine
+
 %ctor
 {
 	@autoreleasepool {
-		// 本 dylib 同时注入 SpringBoard 与 Preferences（见 GoodWiFi.plist）。
+		// 本 dylib 同时注入 SpringBoard 与 Preferences（见 WiFiEnhancer.plist）。
 		// SpringBoard 里只跑自动择优切换引擎——WiFi 页那些 hook 目标在 SpringBoard
 		// 里压根不存在，而且没必要把 WiFiKit 再拉一遍，直接分流。
 		NSString *procName = [[NSProcessInfo processInfo] processName];
 		if ([procName isEqualToString:@"SpringBoard"]) {
+			// 拉起 SpringBoard 启动回调 hook，作为引擎的主启动路径。
+			%init(SBEngine);
 			// 只读配置快照，不扫描；节奏完全交给引擎自己的定时器。
-			[LiushWiFiStrongestConfig liush_wifistrongest_shared];
+			[WiFiEnhancerConfig wifienhancer_shared];
 			// 部分重启路径不走 applicationDidFinishLaunching，补一条兜底启动。
 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)),
 						   dispatch_get_main_queue(), ^{
-				[[LiushWiFiStrongestEngine liush_wifistrongest_shared] liush_wifistrongest_start];
+				[[WiFiEnhancerEngine wifienhancer_shared] wifienhancer_start];
 			});
 			return;
 		}
 
-		CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, settingsChangedGoodWiFi, CFSTR(GW_NOTIFY_SETTINGS), NULL, CFNotificationSuspensionBehaviorCoalesce);
-		settingsChangedGoodWiFi(NULL, NULL, NULL, NULL, NULL);
+		CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, settingsChangedWiFiEnhancer, CFSTR(WEN_NOTIFY_SETTINGS), NULL, CFNotificationSuspensionBehaviorCoalesce);
+		settingsChangedWiFiEnhancer(NULL, NULL, NULL, NULL, NULL);
 		dlopen("/System/Library/PreferenceBundles/AirPortSettings.bundle/AirPortSettings", RTLD_LAZY);
 		dlopen("/System/Library/PrivateFrameworks/WiFiKit.framework/WiFiKit", RTLD_LAZY);
 		dlopen("/System/Library/PrivateFrameworks/WiFiKitUI.framework/WiFiKitUI", RTLD_LAZY);

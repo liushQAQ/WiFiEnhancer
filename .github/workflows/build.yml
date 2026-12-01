@@ -1,4 +1,4 @@
-name: Build GoodWiFi16
+name: Build WiFiEnhancer
 
 on:
   workflow_dispatch:
@@ -92,5 +92,5 @@ jobs:
         with:
           token: ${{ github.token }}
           tag_name: v${{ steps.bump.outputs.package_version }}
-          name: "GoodWiFi 16 v${{ steps.bump.outputs.package_version }}"
+          name: "WiFi增强 v${{ steps.bump.outputs.package_version }}"
           files: ./packages/*.deb

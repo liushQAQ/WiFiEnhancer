@@ -7,9 +7,9 @@
 		<key>cell</key>
 		<string>PSLinkCell</string>
 		<key>bundle</key>
-		<string>GoodWiFiSettings</string>
+		<string>WiFiEnhancer</string>
 		<key>detail</key>
-		<string>GoodWiFiSettingsController</string>
+		<string>WiFiEnhancerSettingsController</string>
 		<key>icon</key>
 		<string>icon.png</string>
 		<key>label</key>

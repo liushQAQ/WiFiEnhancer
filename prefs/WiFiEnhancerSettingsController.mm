@@ -4,10 +4,10 @@
 
 #define NSLog(...)
 
-#define PLIST_PATH_Settings "/var/mobile/Library/Preferences/com.liush.goodwifi16.plist"
-#define GW_NOTIFY_SETTINGS "com.liush.goodwifi16/SettingsChanged"
+#define PLIST_PATH_Settings "/var/mobile/Library/Preferences/com.liush.wifienhancer.plist"
+#define WEN_NOTIFY_SETTINGS "com.liush.wifienhancer/SettingsChanged"
 
-@interface GoodWiFiSettingsController : PSListController
+@interface WiFiEnhancerSettingsController : PSListController
 {
 	UILabel* _label;
 	UILabel* underLabel;
@@ -15,7 +15,7 @@
 - (void)HeaderCell;
 @end
 
-@implementation GoodWiFiSettingsController
+@implementation WiFiEnhancerSettingsController
 
 // 统一样式的开关项
 - (PSSpecifier *)gw_switchNamed:(NSString *)name key:(NSString *)key
@@ -101,7 +101,7 @@
 		[specifiers addObject:spec];
 
 		spec = [PSSpecifier emptyGroupSpecifier];
-		[spec setProperty:@"WiFi增强 1.2.0 · 基于 julioverne 开源项目 · iOS 16 rootless 适配：liush" forKey:@"footerText"];
+		[spec setProperty:@"WiFi增强 2.0.0 · 基于 julioverne 开源项目 · iOS 16 rootless 适配：liush" forKey:@"footerText"];
 		[specifiers addObject:spec];
 
 		_specifiers = [specifiers copy];
@@ -123,7 +123,7 @@
 - (void)reset
 {
 	[@{} writeToFile:@PLIST_PATH_Settings atomically:YES];
-	notify_post(GW_NOTIFY_SETTINGS);
+	notify_post(WEN_NOTIFY_SETTINGS);
 	[self reloadSpecifiers];
 	[self showPrompt];
 }
@@ -136,7 +136,7 @@
 		NSString *key = [specifier propertyForKey:@"key"] ?: [specifier identifier];
 		if (key) Prefs[key] = value;
 		[Prefs writeToFile:@PLIST_PATH_Settings atomically:YES];
-		notify_post(GW_NOTIFY_SETTINGS);
+		notify_post(WEN_NOTIFY_SETTINGS);
 		if ([[specifier properties] objectForKey:@"PromptRespring"]) {
 			[self showPrompt];
 		}
