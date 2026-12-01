@@ -552,6 +552,23 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
                                                        rssi:&currentRSSI
                                                     channel:&currentChannel];
 
+    // v2.7.2：每拍把现场读到的当前 SSID 落到轻量缓存，供设置面板二维码入口实时读取。
+    // 这里每拍(5s)都执行，不受「信号好不扫描→snapshot.json 不刷新」影响；
+    // 只写 ssid 一个字段、内容没变就不落盘，绝不碰扫描/快照逻辑，零崩溃风险。
+    if (currentSSID.length) {
+        @try {
+            NSString *cwPath = wifienhancer_currentWiFiPath();
+            NSDictionary *cw = @{ @"ssid": currentSSID };
+            NSData *cwData = [NSJSONSerialization dataWithJSONObject:cw options:0 error:NULL];
+            if (cwData) {
+                NSString *cwJSON = [[NSString alloc] initWithData:cwData encoding:NSUTF8StringEncoding];
+                NSString *old = [NSString stringWithContentsOfFile:cwPath encoding:NSUTF8StringEncoding error:NULL];
+                if (![cwJSON isEqualToString:old]) [cwData writeToFile:cwPath options:NSDataWritingAtomic error:NULL];
+            }
+        } @catch (NSException *e) {
+        }
+    }
+
     // v5.3.4：识别切网过渡。SSID 变了（含断开<->空）说明系统正在切网/关联，
     // 这期间调扫描 API 与崩溃强相关（11-29 08:31 崩溃窗口实证），记录变更时间。
     NSString *identity = currentSSID ?: @"";

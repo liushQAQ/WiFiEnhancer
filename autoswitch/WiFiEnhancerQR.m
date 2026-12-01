@@ -21,6 +21,22 @@ typedef CFTypeRef (*WENGetPropertyFn)(WENNetworkRef, CFStringRef);
 // SpringBoard 侧引擎每几秒写一次的 real 数据，只读 plist 最可靠、也不崩。
 static NSString *WENCurrentSSID(void)
 {
+	// v2.7.2：优先读引擎每拍(5s)刷新的轻量 current_wifi.json。
+	// 快照 snapshot.json 只在信号跌破阈值触发扫描时才写，信号好时长期停在旧 SSID，
+	// 是设置面板二维码拿到旧 WiFi 的根因。这里每拍都更新，切网后一拍内即准。
+	@try {
+		NSString *cwPath = @"/var/mobile/Library/Caches/com.liush.wifienhancer/current_wifi.json";
+		NSData *cwData = [NSData dataWithContentsOfFile:cwPath];
+		if (cwData.length) {
+			id cw = [NSJSONSerialization JSONObjectWithData:cwData options:0 error:NULL];
+			if ([cw isKindOfClass:[NSDictionary class]]) {
+				NSString *ssid = cw[@"ssid"];
+				if ([ssid isKindOfClass:[NSString class]] && ssid.length) return ssid;
+			}
+		}
+	} @catch (NSException *e) {
+	}
+	// 退路：老快照（信号跌破阈值扫过时才有，可能滞后）
 	@try {
 		NSString *snapPath = @"/var/mobile/Library/Caches/com.liush.wifienhancer/snapshot.json";
 		NSData *data = [NSData dataWithContentsOfFile:snapPath];
