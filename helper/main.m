@@ -54,6 +54,73 @@ extern CFStringRef WiFiNetworkCopyPassword(__liush_network_ref network);  // v2.
 // 先例，铁律 9 同源）——直链必炸 CI 链接，改 dlsym 运行时解析（引擎侧同配方）。
 extern int WiFiNetworkGetRSSI(__liush_network_ref network);
 
+// 前置声明（下方定义）：current 命令要复用 daemon 握手等待。
+static void liush_helper_waitWifiDaemon(void);
+
+// v2.7.3：现场读当前连接 WiFi 的私有符号（dlsym，缺失不炸链接）。
+// 二维码入口点击时 spawn 一次本 helper 的 `current` 命令，现场读 SSID 写缓存，
+// 实现「点一次刷一次」，不再依赖引擎心跳/扫描快照。
+typedef __liush_network_ref (*LiushCopyCurrentNetworkFn)(__liush_device_ref);
+
+// 当前 WiFi 缓存路径（与 tweak 侧 WiFiEnhancerPaths.h / QR.m 完全一致）。
+static NSString *liush_helper_currentWiFiPath(void) {
+    NSString *path = @"/var/mobile/Library/Caches/com.liush.wifienhancer/current_wifi.json";
+#ifdef THEOS_PACKAGE_SCHEME_ROOTHIDE
+    return jbroot(path);
+#else
+    return path;
+#endif
+}
+
+// current 命令：现场读当前已连接网络 SSID，写进 current_wifi.json。
+// 全程判空 + 不手动 CFRelease，失败就不写（保留上一次成功的值，不误清）。
+static int liush_helper_readCurrent(void) {
+    @autoreleasepool {
+        NSString *ssid = nil;
+        liush_helper_waitWifiDaemon();  // 等 XPC 握手，避开 SIGBUS 窗口
+        @try {
+            __liush_manager_ref manager = WiFiManagerClientCreate(kCFAllocatorDefault, 0);
+            if (manager) {
+                LiushCopyCurrentNetworkFn copyCurrent =
+                    (LiushCopyCurrentNetworkFn)dlsym(RTLD_DEFAULT, "WiFiDeviceClientCopyCurrentNetwork");
+                // 用 CopyDevices 拿设备（不碰 GetDevice 悬挂单例，与 join 同配方）
+                CFArrayRef devices = WiFiManagerClientCopyDevices(manager);
+                if (devices && CFArrayGetCount(devices) > 0 && copyCurrent) {
+                    __liush_device_ref device = (__liush_device_ref)CFArrayGetValueAtIndex(devices, 0);
+                    __liush_network_ref net = copyCurrent(device);
+                    if (net) {
+                        CFStringRef name = WiFiNetworkGetSSID(net);
+                        if (name && CFGetTypeID(name) == CFStringGetTypeID() && CFStringGetLength(name) > 0) {
+                            ssid = (__bridge NSString *)name;
+                        }
+                    }
+                }
+                if (devices) CFRelease(devices);
+            }
+        } @catch (NSException *e) {
+        }
+        @try {
+            if (!ssid.length) {
+                id mgr = [NSClassFromString(@"SBWiFiManager") performSelector:@selector(sharedInstance)];
+                id name = [mgr respondsToSelector:@selector(currentNetworkName)]
+                    ? [mgr performSelector:@selector(currentNetworkName)] : nil;
+                if ([name isKindOfClass:[NSString class]] && [name length]) ssid = name;
+            }
+        } @catch (NSException *e) {
+        }
+        if (ssid.length) {
+            NSDictionary *cw = @{ @"ssid": ssid };
+            NSData *data = [NSJSONSerialization dataWithJSONObject:cw options:0 error:NULL];
+            NSString *path = liush_helper_currentWiFiPath();
+            [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
+                                      withIntermediateDirectories:YES attributes:nil error:NULL];
+            [data writeToFile:path options:NSDataWritingAtomic error:NULL];
+            return 0;
+        }
+        return 1;  // 没读到就不写，保留上次缓存，绝不误清成旧/空值
+    }
+}
+
 // ---- 结果文件 ----
 // 与 SpringBoard 侧约定：/var/mobile 是真实用户目录，rootless/roothide 都不加安装前缀。
 // roothide 映射与 Paths.h（tweak 侧）保持同一套 #ifdef，两端永远写同一个文件。
@@ -227,12 +294,16 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         liush_helper_getBSSID = (CFStringRef (*)(__liush_network_ref))
             dlsym(RTLD_DEFAULT, "WiFiNetworkGetBSSID");  // 缺失=NULL，findNetwork 自动降级
+        // v2.7.3：current 命令——现场读当前 SSID 写缓存，二维码点击时点一次刷一次。
+        if (argc >= 2 && strcmp(argv[1], "current") == 0) {
+            return liush_helper_readCurrent();
+        }
         // v2.5.0：dump 命令——把已存网络密码写缓存，供 Preferences/二维码只读。
         if (argc >= 2 && strcmp(argv[1], "dump") == 0) {
             return liush_helper_dumpKnownPasswords();
         }
         if (argc < 3 || strcmp(argv[1], "join") != 0) {
-            liush_helper_writeResult(20, nil, @"用法: wifienhancer join <ssid> [bssid] | dump");
+            liush_helper_writeResult(20, nil, @"用法: wifienhancer join <ssid> [bssid] | dump | current");
             return 2;
         }
         NSString *ssid = [NSString stringWithUTF8String:argv[2]];

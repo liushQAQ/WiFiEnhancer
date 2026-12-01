@@ -1,6 +1,42 @@
 #import "WiFiEnhancerQR.h"
+#import "WiFiEnhancerPaths.h"
 #import <CoreImage/CoreImage.h>
 #import <dlfcn.h>
+#import <spawn.h>
+#import <unistd.h>
+#import <sys/wait.h>
+#import <errno.h>
+
+extern char **environ;
+
+// v2.7.3：点击二维码时现场刷新当前 SSID —— spawn 包内 helper 的 `current` 命令，
+// 由持 entitlement 的独立进程读真实连接网络并写 current_wifi.json。
+// Preferences 进程自己不能碰 MobileWiFi（没 entitlement 会 SIGBUS），所以必须走 helper。
+// 同步等待但设上限（8s），失败就保留上次缓存，绝不误清。
+static void WENRefreshCurrentSSIDViaHelper(void)
+{
+	@try {
+		NSString *binary = wifienhancer_helperBinaryPath();
+		if (binary.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:binary]) return;
+		const char *path = [binary fileSystemRepresentation];
+		const char *args[] = { path, "current", NULL };
+		pid_t pid = -1;
+		posix_spawn_file_actions_t actions;
+		posix_spawn_file_actions_init(&actions);
+		posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+		posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+		int rc = posix_spawn(&pid, path, &actions, NULL, (char *const *)args, environ);
+		posix_spawn_file_actions_destroy(&actions);
+		if (rc != 0 || pid <= 0) return;
+		int status = 0;
+		for (NSInteger waited = 0; waited < 8000; waited += 100) {
+			pid_t r = waitpid(pid, &status, WNOHANG);
+			if (r == pid || (r < 0 && errno == ECHILD)) break;
+			usleep(100 * 1000);
+		}
+	} @catch (NSException *e) {
+	}
+}
 
 // ---- 当前已连接 WiFi 的读取：dlsym + 判空，Preferences / SpringBoard 通用 ----
 // 不走 hook/WiFiEnhancer.xm 里那套「直接链 MobileWiFi」的 C 函数——那套在没
@@ -296,6 +332,9 @@ static NSString *WENQREscape(NSString *s)
 
 + (NSDictionary *)wifienhancer_currentWiFiInfo
 {
+	// v2.7.3：点一次刷一次——先让 helper 现场读当前 SSID 写缓存，再读。
+	// 取代 v2.7.2 的引擎心跳方案（老总明确不要心跳）。
+	WENRefreshCurrentSSIDViaHelper();
 	NSString *ssid = WENCurrentSSID();
 	if (!ssid.length) return nil;
 
