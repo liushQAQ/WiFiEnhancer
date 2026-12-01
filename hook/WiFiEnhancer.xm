@@ -102,6 +102,100 @@ static NSString* WENShortSecurity(int mode)
 	return nil;
 }
 
+// v2.7.0：加密方式标签（WPA2 / WPA3 / WEP）。
+// WPA3 不能靠 kCWSecurity* 枚举（老 SDK 里压根没有 WPA3 值，会把 WPA3 误标 WPA2），
+// 唯一可靠判据是 RSN IE (eid=48) 的 AKM suite：OUI 00:0A:F7 + type 0x08/0x09 = SAE = WPA3-Personal。
+// 拿不到 IE 就退回枚举显示 WPA2，绝不凭 SSID 名字瞎猜。
+static BOOL WENParseRSNWPA3(const uint8_t *p, NSUInteger n, NSUInteger start)
+{
+	NSUInteger i = start;
+	while (i + 2 <= n) {
+		uint8_t eid = p[i];
+		NSUInteger len = p[i + 1];
+		if (i + 2 + len > n) return NO;
+		const uint8_t *body = p + i + 2;
+		if (eid == 48 && len >= 8) {			// RSN: version(2)+group cipher(4)+pairwise count(2)
+			NSUInteger off = 6;
+			uint16_t pcount = (uint16_t)(body[off] | (body[off + 1] << 8));
+			off += 2 + (NSUInteger)pcount * 4;
+			if (off + 2 <= len) {
+				uint16_t acount = (uint16_t)(body[off] | (body[off + 1] << 8));
+				off += 2;
+				for (uint16_t k = 0; k < acount && off + 4 <= len; k++, off += 4) {
+					if (body[off] == 0x00 && body[off + 1] == 0x0A && body[off + 2] == 0xF7 &&
+						(body[off + 3] == 0x08 || body[off + 3] == 0x09)) return YES;	// SAE / SAE-256
+				}
+			}
+		}
+		i += 2 + len;
+	}
+	return NO;
+}
+
+static NSData* WENIEDataForNetwork(WFNetworkScanRecord *net)
+{
+	@try {
+		id ie = nil;
+		if ([net respondsToSelector:@selector(ieData)]) ie = [net performSelector:@selector(ieData)];
+		if (![ie isKindOfClass:[NSData class]]) ie = [net valueForKey:@"ieData"];
+		if (![ie isKindOfClass:[NSData class]]) {
+			id attr = [net attributes];
+			if ([attr isKindOfClass:[NSDictionary class]]) {
+				ie = attr[@"ieData"] ?: attr[@"IE"] ?: attr[@"ie"] ?: attr[@"rawScanResult"];
+			}
+		}
+		return [ie isKindOfClass:[NSData class]] ? ie : nil;
+	} @catch (NSException *e) {
+		return nil;
+	}
+}
+
+// 图标下方短标签：只给最关键的四种，太长放不下。
+static NSString* WENSecurityTag(int mode, BOOL wpa3)
+{
+	if (wpa3) return @"WPA3";
+	switch (mode) {
+		case kCWSecurityNone:					return nil;	// 开放网络，锁图标本来就不显示
+		case kCWSecurityWEP:					return @"WEP";
+		case kCWSecurityDynamicWEP:				return @"WEP";
+		case kCWSecurityWPAPersonal:			return @"WPA";
+		case kCWSecurityWPAPersonalMixed:		return @"WPA";
+		case kCWSecurityWPA2Personal:			return @"WPA2";
+		case kCWSecurityPersonal:				return @"WPA2";
+		case kCWSecurityWPAEnterprise:			return @"WPA";
+		case kCWSecurityWPAEnterpriseMixed:		return @"WPA";
+		case kCWSecurityWPA2Enterprise:			return @"WPA2";
+		case kCWSecurityEnterprise:				return @"WPA2";
+	}
+	return nil;
+}
+
+static NSString* WENSecurityString(WFNetworkScanRecord *net)
+{
+	if (!net) return nil;
+	static void *kKey = &kKey;
+	id cached = nil;
+	@try { cached = objc_getAssociatedObject(net, kKey); } @catch (NSException *e) {}
+	if (cached) return cached == [NSNull null] ? nil : cached;
+
+	NSString *label = nil;
+	@try {
+		NSData *ie = WENIEDataForNetwork(net);
+		BOOL wpa3 = NO;
+		if ([ie isKindOfClass:[NSData class]] && ie.length >= 4) {
+			const uint8_t *p = (const uint8_t *)ie.bytes;
+			wpa3 = WENParseRSNWPA3(p, ie.length, 0) || WENParseRSNWPA3(p, ie.length, 12);
+		}
+		int mode = (int)[net securityMode];
+		// 部分新系统 securityMode 已扩展到 WPA3 枚举值（16/17），一并认。
+		if (!wpa3 && (mode == 16 || mode == 17)) wpa3 = YES;
+		label = WENSecurityTag(mode, wpa3);
+	} @catch (NSException *e) {
+	}
+	objc_setAssociatedObject(net, kKey, label ?: [NSNull null], OBJC_ASSOCIATION_COPY_NONATOMIC);
+	return label;
+}
+
 // 频段判定：按信道号，不看 SSID 名字（SSID 里带 "5G" 的 2.4G 热点很常见）。
 // ch 1~14 = 2.4G；15~177 = 5G；更高留给 6E。
 static NSString* WENBandString(WFNetworkScanRecord *net)
@@ -648,16 +742,18 @@ static WFNetworkScanRecord* networkForName(NSString* name)
 				}
 			}
 
-			// 图标区两行小字：上方协议代际（WiFi4/5/6/6E），下方频段（2.4G/5G/6G）。
+			// 图标区三行小字：上方协议代际（WiFi4/5/6/6E），下方频段（2.4G/5G/6G）+ 加密（WPA2/WPA3）。
 			// 坐标都是从图标「真实 frame」换算到 contentView 系得到的，不是 iOS11 那套
 			// 硬编码偏移——所以不会压到原生图标上；上下都做边界夹紧，翻不出去也绝不重叠。
-			// 全表只在这两处显示，副标题里不重复。
+			// 全表只在这几处显示，副标题里不重复。
 			UIImageView *bar = (UIImageView *)WENIVarValue(self, @[@"_signalImageView", @"_barsImageView", @"_signalView", @"_wifiImageView"]);
 			NSString *bandText = WENBandString(self.network);
 			NSString *genText = WENGenerationString(self.network);
+			NSString *secText = WENSecurityString(self.network);
 			UILabel *band = (UILabel *)[self.contentView viewWithTag:4460];
 			UILabel *gen = (UILabel *)[self.contentView viewWithTag:4461];
-			if (bar && bar.superview && (bandText.length || genText.length)) {
+			UILabel *sec = (UILabel *)[self.contentView viewWithTag:4463];
+			if (bar && bar.superview && (bandText.length || genText.length || secText.length)) {
 				CGRect iconRect = [bar convertRect:bar.bounds toView:self.contentView];
 				CGFloat bh = 8.0, gap = 1.5;
 				CGFloat limit = CGRectGetHeight(self.contentView.bounds) - 1.0;
@@ -684,6 +780,33 @@ static WFNetworkScanRecord* networkForName(NSString* name)
 					band.hidden = NO;
 				} else if (band) {
 					band.hidden = YES;
+				}
+
+				// 加密方式（WPA2/WPA3/WEP）：贴频段下一行；频段没显示就贴图标下方。
+				// 放不下就隐藏——副标题里仍有加密名兜底，绝不越界。
+				if (secText.length) {
+					if (!sec) {
+						sec = [[UILabel alloc] init];
+						sec.tag = 4463;
+						sec.backgroundColor = [UIColor clearColor];
+						sec.textAlignment = NSTextAlignmentCenter;
+						sec.numberOfLines = 1;
+						sec.font = [UIFont boldSystemFontOfSize:7.0];
+						sec.adjustsFontSizeToFitWidth = YES;
+						sec.minimumScaleFactor = 0.75;
+						[self.contentView addSubview:sec];
+					}
+					CGFloat sw = MAX(CGRectGetWidth(iconRect) + 12.0, 28.0);
+					CGFloat startY = (band && !band.hidden) ? CGRectGetMaxY(band.frame) : CGRectGetMaxY(iconRect);
+					CGFloat sy = startY + gap;
+					BOOL secFits = (sy + bh <= limit);
+					sec.frame = CGRectMake(CGRectGetMidX(iconRect) - sw / 2.0, sy, sw, bh);
+					sec.text = secText;
+					sec.textColor = [secText isEqualToString:@"WPA3"]
+						? [UIColor systemPurpleColor] : [UIColor tertiaryLabelColor];
+					sec.hidden = !secFits;
+				} else if (sec) {
+					sec.hidden = YES;
 				}
 
 				if (genText.length) {
@@ -723,12 +846,15 @@ static WFNetworkScanRecord* networkForName(NSString* name)
 			} else {
 				if (band) band.hidden = YES;
 				if (gen) gen.hidden = YES;
+				if (sec) sec.hidden = YES;
 			}
 		} else {
 			UILabel *band = (UILabel *)[self.contentView viewWithTag:4460];
 			if (band) band.hidden = YES;
 			UILabel *gen = (UILabel *)[self.contentView viewWithTag:4461];
 			if (gen) gen.hidden = YES;
+			UILabel *sec = (UILabel *)[self.contentView viewWithTag:4463];
+			if (sec) sec.hidden = YES;
 		}
 	} @catch (NSException* ex) {
 	}

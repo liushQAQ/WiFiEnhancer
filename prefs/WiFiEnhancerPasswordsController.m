@@ -5,10 +5,12 @@
 static NSString * const kWENKnownPasswordsPath =
     @"/var/mobile/Library/Caches/com.liush.wifienhancer/known_passwords.plist";
 
-@interface WiFiEnhancerPasswordsController ()
+@interface WiFiEnhancerPasswordsController () <UISearchResultsUpdating>
 @property (nonatomic, strong) UITableView *tableView;
-@property (nonatomic, strong) NSArray<NSDictionary *> *rows;  // @{@"ssid":..., @"pwd":...}
+@property (nonatomic, strong) NSArray<NSDictionary *> *rows;       // 全量 @{@"ssid":..., @"pwd":...}
+@property (nonatomic, strong) NSArray<NSDictionary *> *shownRows;  // 搜索过滤后的显示数据
 @property (nonatomic, strong) UIRefreshControl *refresh;
+@property (nonatomic, strong) UISearchController *search;
 @end
 
 @implementation WiFiEnhancerPasswordsController
@@ -34,6 +36,21 @@ static NSString * const kWENKnownPasswordsPath =
     [rc addTarget:self action:@selector(wifienhancer_reload) forControlEvents:UIControlEventValueChanged];
     self.refresh = rc;
     self.tableView.refreshControl = rc;
+
+    // v2.7.0：下拉搜索框，几百个网络也能秒找。
+    UISearchController *search = [[UISearchController alloc] initWithSearchResultsController:nil];
+    search.obscuresBackgroundDuringPresentation = NO;
+    search.searchBar.placeholder = @"搜索 WiFi 名称";
+    search.searchResultsUpdater = self;
+    self.search = search;
+    if (@available(iOS 11.0, *)) {
+        self.navigationItem.searchController = search;
+        self.navigationItem.hidesSearchBarWhenScrolling = NO;
+    } else {
+        self.tableView.tableHeaderView = search.searchBar;
+    }
+    self.definesPresentationContext = YES;
+
     [self wifienhancer_load];
 }
 
@@ -62,7 +79,31 @@ static NSString * const kWENKnownPasswordsPath =
         }
     }
     self.rows = rows;
+    [self wifienhancer_applyFilter];
+}
+
+// 按搜索框里的关键字过滤 SSID（大小写不敏感）；空串显示全部。
+- (void)wifienhancer_applyFilter
+{
+    NSString *query = self.search.searchBar.text;
+    NSArray<NSDictionary *> *source = self.rows ?: @[];
+    if (query.length == 0) {
+        self.shownRows = source;
+    } else {
+        NSString *low = query.lowercaseString;
+        NSMutableArray<NSDictionary *> *hits = [NSMutableArray array];
+        for (NSDictionary *row in source) {
+            NSString *ssid = row[@"ssid"] ?: @"";
+            if ([ssid.lowercaseString containsString:low]) [hits addObject:row];
+        }
+        self.shownRows = hits;
+    }
     [self.tableView reloadData];
+}
+
+- (void)updateSearchResultsForSearchController:(UISearchController *)searchController
+{
+    [self wifienhancer_applyFilter];
 }
 
 - (void)wifienhancer_flash:(NSString *)text {
@@ -82,12 +123,17 @@ static NSString * const kWENKnownPasswordsPath =
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return self.rows.count > 0 ? self.rows.count : 1;
+    if (section == 0) return self.shownRows.count > 0 ? self.shownRows.count : 1;
     return 1;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) {
+        BOOL searching = self.search.searchBar.text.length > 0;
+        if (searching) {
+            return [NSString stringWithFormat:@"搜索结果（%lu / %lu）",
+                    (unsigned long)self.shownRows.count, (unsigned long)self.rows.count];
+        }
         return self.rows.count > 0
             ? [NSString stringWithFormat:@"已存网络（%lu）", (unsigned long)self.rows.count]
             : @"已存网络";
@@ -97,8 +143,9 @@ static NSString * const kWENKnownPasswordsPath =
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
+        if (self.search.searchBar.text.length > 0) return @"没有匹配的 WiFi，换个关键词试试。";
         return self.rows.count > 0
-            ? @"点任意一行复制密码。密码由系统安全存储读取，本插件只做本地展示。"
+            ? @"点任意一行复制密码。顶部搜索框可按名称快速筛选。"
             : @"还没有数据。引擎启动后约 3 秒会自动读取一次，稍等几秒再点「刷新」。";
     }
     return @"系统「已知网络」页在 iOS 16 上会闪退，本插件已不再修改它。密码改在这里查看，来源与二维码分享相同。";
@@ -122,14 +169,15 @@ static NSString * const kWENKnownPasswordsPath =
         return cell;
     }
 
-    if (self.rows.count == 0) {
-        cell.textLabel.text = @"暂无已存网络";
-        cell.detailTextLabel.text = @"引擎启动后自动生成，点右上「刷新」重试";
+    if (self.shownRows.count == 0) {
+        BOOL searching = self.search.searchBar.text.length > 0;
+        cell.textLabel.text = searching ? @"没有匹配的网络" : @"暂无已存网络";
+        cell.detailTextLabel.text = searching ? @"换个关键词搜索" : @"引擎启动后自动生成，点右上「刷新」重试";
         cell.textLabel.textColor = [UIColor secondaryLabelColor];
         return cell;
     }
 
-    NSDictionary *row = self.rows[indexPath.row];
+    NSDictionary *row = self.shownRows[indexPath.row];
     NSString *pwd = row[@"pwd"] ?: @"";
     cell.textLabel.text = row[@"ssid"];
     cell.textLabel.textColor = [UIColor labelColor];
@@ -141,8 +189,8 @@ static NSString * const kWENKnownPasswordsPath =
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section != 0 || self.rows.count == 0) return;
-    NSDictionary *row = self.rows[indexPath.row];
+    if (indexPath.section != 0 || self.shownRows.count == 0) return;
+    NSDictionary *row = self.shownRows[indexPath.row];
     NSString *pwd = row[@"pwd"] ?: @"";
     if (pwd.length == 0) {
         [self wifienhancer_flash:@"这个网络没有保存密码（开放网络）"];
