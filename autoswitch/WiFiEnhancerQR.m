@@ -85,6 +85,9 @@ static NSString *WENQREscape(NSString *s)
 @property (nonatomic, copy) NSString *password;
 @property (nonatomic) NSInteger securityMode;
 @property (nonatomic, strong) UIImage *qrImage;
+// v2.6.1：复制提示用视图内小 toast，不再碰 navigationItem.prompt（prompt 会撑高导航栏→sheet 跳动）。
+@property (nonatomic, strong) UILabel *toastLabel;
+@property (nonatomic, assign) NSUInteger toastToken;
 @end
 
 @implementation WiFiEnhancerQRViewController
@@ -116,7 +119,9 @@ static NSString *WENQREscape(NSString *s)
 	ssidLabel.textColor = [UIColor labelColor];
 	ssidLabel.textAlignment = NSTextAlignmentCenter;
 	ssidLabel.numberOfLines = 2;
+	ssidLabel.translatesAutoresizingMaskIntoConstraints = NO;
 	[stack addArrangedSubview:ssidLabel];
+	[ssidLabel.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
 
 	if (self.qrImage) {
 		UIView *card = [[UIView alloc] initWithFrame:CGRectZero];
@@ -145,7 +150,9 @@ static NSString *WENQREscape(NSString *s)
 		hint.textColor = [UIColor secondaryLabelColor];
 		hint.textAlignment = NSTextAlignmentCenter;
 		hint.numberOfLines = 0;
+		hint.translatesAutoresizingMaskIntoConstraints = NO;
 		[stack addArrangedSubview:hint];
+		[hint.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
 
 		if (self.password.length) {
 			UILabel *pass = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -154,7 +161,9 @@ static NSString *WENQREscape(NSString *s)
 			pass.textColor = [UIColor labelColor];
 			pass.textAlignment = NSTextAlignmentCenter;
 			pass.numberOfLines = 0;
+			pass.translatesAutoresizingMaskIntoConstraints = NO;
 			[stack addArrangedSubview:pass];
+			[pass.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
 		}
 
 		UIButton *copyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -173,7 +182,9 @@ static NSString *WENQREscape(NSString *s)
 		warn.textColor = [UIColor tertiaryLabelColor];
 		warn.textAlignment = NSTextAlignmentCenter;
 		warn.numberOfLines = 0;
+		warn.translatesAutoresizingMaskIntoConstraints = NO;
 		[stack addArrangedSubview:warn];
+		[warn.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
 	} else {
 		UILabel *tip = [[UILabel alloc] initWithFrame:CGRectZero];
 		tip.text = self.password.length
@@ -183,19 +194,25 @@ static NSString *WENQREscape(NSString *s)
 		tip.textColor = [UIColor secondaryLabelColor];
 		tip.textAlignment = NSTextAlignmentCenter;
 		tip.numberOfLines = 0;
+		tip.translatesAutoresizingMaskIntoConstraints = NO;
 		[stack addArrangedSubview:tip];
+		[tip.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
 	}
 
+	// v2.6.1：内容居中。stack 用 contentLayoutGuide（内容高度由子项撑开，不被 scroll.frame 挤压），
+	// 固定一个最大宽度并让 centerX 对齐到 view —— 这样卡片和所有文字都在屏宽正中。
 	[NSLayoutConstraint activateConstraints:@[
 		[scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
 		[scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
 		[scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
 		[scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
 
-		[stack.topAnchor constraintEqualToAnchor:scroll.topAnchor constant:24.0],
-		[stack.bottomAnchor constraintEqualToAnchor:scroll.bottomAnchor constant:-24.0],
-		[stack.leadingAnchor constraintEqualToAnchor:scroll.leadingAnchor constant:20.0],
-		[stack.trailingAnchor constraintEqualToAnchor:scroll.trailingAnchor constant:-20.0],
+		[stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:24.0],
+		[stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-24.0],
+		[stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:20.0],
+		[stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-20.0],
+		[stack.widthAnchor constraintLessThanOrEqualToConstant:340.0],
+		[stack.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
 	]];
 }
 
@@ -208,10 +225,38 @@ static NSString *WENQREscape(NSString *s)
 {
 	if (!self.password.length) return;
 	[UIPasteboard generalPasteboard].string = self.password;
-	self.navigationItem.prompt = @"已复制";
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+
+	// v2.6.1：原来用 navigationItem.prompt = @"已复制"，prompt 会撑高导航栏，
+	// 整个 sheet 页面跟着跳动错位。改成视图内一个居中的小 toast，不影响任何布局。
+	self.toastToken += 1;
+	NSUInteger token = self.toastToken;
+	if (!self.toastLabel) {
+		UILabel *toast = [[UILabel alloc] initWithFrame:CGRectZero];
+		toast.text = @"已复制密码";
+		toast.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+		toast.textColor = [UIColor whiteColor];
+		toast.textAlignment = NSTextAlignmentCenter;
+		toast.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.78];
+		toast.layer.cornerRadius = 12.0;
+		toast.clipsToBounds = YES;
+		toast.translatesAutoresizingMaskIntoConstraints = NO;
+		toast.alpha = 0.0;
+		[self.view addSubview:toast];
+		self.toastLabel = toast;
+		[NSLayoutConstraint activateConstraints:@[
+			[toast.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+			[toast.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-40.0],
+			[toast.widthAnchor constraintEqualToConstant:130.0],
+			[toast.heightAnchor constraintEqualToConstant:34.0],
+		]];
+	}
+	UILabel *toast = self.toastLabel;
+	[UIView animateWithDuration:0.18 animations:^{ toast.alpha = 1.0; }];
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.3 * NSEC_PER_SEC)),
 				   dispatch_get_main_queue(), ^{
-		self.navigationItem.prompt = nil;
+		if (token == self.toastToken) {
+			[UIView animateWithDuration:0.25 animations:^{ toast.alpha = 0.0; }];
+		}
 	});
 }
 

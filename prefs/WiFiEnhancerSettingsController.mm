@@ -184,7 +184,7 @@
 		[self wifienhancer_addButton:@"项目主页（GitHub）" action:@selector(wifienhancer_openProjectPage:) to:specifiers];
 
 		spec = [PSSpecifier emptyGroupSpecifier];
-		[spec setProperty:@"WiFi增强 2.6.0 · 基于 julioverne 开源项目 · iOS 16 rootless 适配：liush" forKey:@"footerText"];
+		[spec setProperty:@"WiFi增强 2.6.1 · 基于 julioverne 开源项目 · iOS 16 rootless 适配：liush" forKey:@"footerText"];
 		[specifiers addObject:spec];
 
 		_specifiers = [specifiers copy];
