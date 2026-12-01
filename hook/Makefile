@@ -24,10 +24,18 @@ wifienhancer_FRAMEWORKS = Foundation CoreFoundation
 wifienhancer_PRIVATE_FRAMEWORKS = MobileWiFi
 # 只编 arm64：arm64e slice 在 MIG 关联回调里踩 PAC 鉴权失败（老工程 .ips 实证）
 wifienhancer_ARCHS = arm64
+# 签名必须带上 wifi.manager-access，否则 WiFiManagerClientCreate 返回 NULL，扫描/关联全废。
+# 走 theos 原生的 CODESIGN_FLAGS：它在「Signing wifienhancer…」那一步生效，
+# 比 after-stage 钩子可靠（聚合工程里子工程的 after-stage 不一定被触发，v2.0.0 实测漏签）。
+wifienhancer_CODESIGN_FLAGS = -S$(or $(THEOS_PROJECT_DIR),..)/wifienhancer.entitlements
 
 include $(THEOS_MAKE_PATH)/tool.mk
 
-# theos 不会自动发现 .entitlements，必须在 stage 后显式 ldid 签进去，
-# 否则 WiFiManagerClientCreate 返回 NULL，扫描/关联全废。
+# 兜底：万一某个 theos 版本不吃 CODESIGN_FLAGS，这里再补一次（ldid 幂等，重复签无害）。
 after-stage::
-	$(ECHO_NOTHING)ldid -S../wifienhancer.entitlements "$(THEOS_STAGING_DIR)/usr/bin/wifienhancer"$(ECHO_END)
+	@if [ -f "$(THEOS_STAGING_DIR)/usr/bin/wifienhancer" ]; then \
+		ldid -S$(or $(THEOS_PROJECT_DIR),..)/wifienhancer.entitlements "$(THEOS_STAGING_DIR)/usr/bin/wifienhancer" && \
+		echo "==> 兜底重新签名 wifienhancer (entitlements)"; \
+	else \
+		echo "==> 兜底签名跳过：staging 里还没有 wifienhancer"; \
+	fi
