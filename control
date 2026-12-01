@@ -1,0 +1,10 @@
+Package: com.liush.goodwifi16
+Name: GoodWiFi 16
+Depends: ellekit, preferenceloader, firmware (>= 15.0)
+Conflicts: com.julioverne.goodwifi, com.daodao.goodwifi, com.daodao.goodwifi16, com.qms.goodwifi, com.hk.goodwifi
+Description: 在系统 WiFi 页直接显示信号值(dBm)、信道、加密方式、BSSID；解除 RSSI 显示限制、显示已知网络。基于 julioverne 开源 GoodWiFi 适配 iOS 16 多巴胺(rootless)。
+Maintainer: liush
+Author: julioverne & liush
+Section: Liush-Tweaks
+Architecture: iphoneos-arm64
+Version: 1.0.0
