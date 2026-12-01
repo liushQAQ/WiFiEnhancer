@@ -135,18 +135,42 @@ static NSString* GWFormatRssi(WFNetworkScanRecord *net)
 	}
 }
 
-// 拼一行详情：信号 · 信道 · 加密 · BSSID（BSSID 受开关控制）
+// 副标题专用短加密名：原始名（WPA-PSK/Mix、WPA2-PSK…）太长，一行放不下。
+static NSString* GWShortSecurity(int mode)
+{
+	switch(mode)
+	{
+		case kCWSecurityNone:				return nil;
+		case kCWSecurityWEP:				return @"WEP";
+		case kCWSecurityDynamicWEP:			return @"WEP";
+		case kCWSecurityWPAPersonal:		return @"WPA";
+		case kCWSecurityWPAPersonalMixed:	return @"WPA/WPA2";
+		case kCWSecurityWPA2Personal:		return @"WPA2";
+		case kCWSecurityPersonal:			return @"WPA2";
+		case kCWSecurityWPAEnterprise:		return @"WPA-Ent";
+		case kCWSecurityWPAEnterpriseMixed:	return @"WPA/WPA2";
+		case kCWSecurityWPA2Enterprise:		return @"WPA2-Ent";
+		case kCWSecurityEnterprise:			return @"WPA2-Ent";
+	}
+	return nil;
+}
+
+// 拼一行详情：-95dBm·Ch2·WPA2·74:7D:24:C0:01:2B（BSSID 受开关控制）
+// 全部用无空格分隔符，是因为副标题可用宽度只有 240pt 左右；
+// 带空格时「-95 dBm · Ch 2 · WPA/Mix · BSSID」会超出并被折成两行。
 static NSString* GWDetailString(WFNetworkScanRecord *net, NSString *rssiStr, BOOL withMac)
 {
 	@try {
 		NSMutableArray *parts = [NSMutableArray array];
-		if (rssiStr.length) [parts addObject:rssiStr];
+		if (rssiStr.length) {
+			[parts addObject:[rssiStr stringByReplacingOccurrencesOfString:@" " withString:@""]];
+		}
 		@try {
 			NSNumber *ch = [net channel];
-			if (ch) [parts addObject:[NSString stringWithFormat:@"Ch %@", ch]];
+			if (ch) [parts addObject:[NSString stringWithFormat:@"Ch%@", ch]];
 		} @catch (NSException *e) {
 		}
-		NSString *sec = stringForSecurityMode((int)[net securityMode]);
+		NSString *sec = GWShortSecurity((int)[net securityMode]);
 		if (sec.length) [parts addObject:sec];
 		if (withMac) {
 			NSString *bssid = nil;
@@ -154,9 +178,9 @@ static NSString* GWDetailString(WFNetworkScanRecord *net, NSString *rssiStr, BOO
 				bssid = net.bssid;
 			} @catch (NSException *e) {
 			}
-			if (bssid.length) [parts addObject:bssid];
+			if (bssid.length) [parts addObject:[bssid uppercaseString]];
 		}
-		return [parts componentsJoinedByString:@" · "];
+		return [parts componentsJoinedByString:@"·"];
 	} @catch (NSException *e) {
 		return nil;
 	}
@@ -394,10 +418,7 @@ static WFNetworkScanRecord* networkForName(NSString* name)
 }
 
 %hook WFNetworkListCell
-%property (nonatomic, retain) id labelRssi;
-%property (nonatomic, retain) id labelCan;
-%property (nonatomic, retain) id labelSec;
-%property (nonatomic,retain) id network;
+%property (nonatomic, retain) id network;
 - (void)layoutSubviews
 {
 	@try {
@@ -409,97 +430,54 @@ static WFNetworkScanRecord* networkForName(NSString* name)
 		}
 		if (!gwCellTitle.length) gwCellTitle = self.textLabel.text;
 		self.network = networkForName(gwCellTitle);
-		if(Enabled&&self.network) {
-			
-			UIImageView* _barsView = (UIImageView *)GWIVarValue(self, @[@"_signalImageView", @"_barsImageView", @"_signalView", @"_wifiImageView"]);
-			UIImageView* _lockView = (UIImageView *)GWIVarValue(self, @[@"_lockImageView", @"_lockView", @"_secureImageView", @"_lockIconView"]);
-		
-			if(_lockView) {
-				if(!self.labelSec) {
-					self.labelSec = (UILabel *)[_lockView viewWithTag:4455]?:[[UILabel alloc] init];
-					self.labelSec.tag = 4455;
-				}
-				[self.labelSec setText:nil];
-				self.labelSec.center = _lockView.center;
-				self.labelSec.frame = CGRectMake((0 - (30 / 3)), _lockView.frame.size.height + 2, 30, 8);
-				[self.labelSec setText:stringForSecurityMode([self.network securityMode])];
-				[self.labelSec setBackgroundColor:[UIColor clearColor]];
-				[self.labelSec setNumberOfLines:0];
-				self.labelSec.font = [UIFont systemFontOfSize:7];
-				self.labelSec.textAlignment = NSTextAlignmentCenter;
-				self.labelSec.adjustsFontSizeToFitWidth = YES;
-				if([_lockView viewWithTag:4455]==nil) {
-					[_lockView addSubview:self.labelSec];
+
+		// v1.0.2：图标区域不再叠加任何小字。
+		// 旧版把 dBm 叠在信号图标下、信道叠在信号图标上、加密叠在锁图标下，
+		// iOS 16 的 cell 内部布局和 iOS 11 不同，硬编码偏移对不上，
+		// 结果小字压住原生图标，同时和副标题里的同一份数据重复显示两次。
+		// 这里统一清理：把以前加过的小标签摘掉，信息只保留在副标题一处。
+		UIImageView* _barsView = (UIImageView *)GWIVarValue(self, @[@"_signalImageView", @"_barsImageView", @"_signalView", @"_wifiImageView"]);
+		UIImageView* _lockView = (UIImageView *)GWIVarValue(self, @[@"_lockImageView", @"_lockView", @"_secureImageView", @"_lockIconView"]);
+		NSArray *hosts = @[ _barsView ?: (id)[NSNull null], _lockView ?: (id)[NSNull null] ];
+		for (id host in hosts) {
+			if ([host isKindOfClass:[UIView class]]) {
+				for (NSInteger t = 4455; t <= 4457; t++) {
+					UIView *old = [(UIView *)host viewWithTag:t];
+					if (old) [old removeFromSuperview];
 				}
 			}
-			
-			if(_barsView) {
-				if(!self.labelRssi) {
-					self.labelRssi = (UILabel *)[_barsView viewWithTag:4456]?:[[UILabel alloc] init];
-					self.labelRssi.tag = 4456;
-				}
-				[self.labelRssi setText:nil];
-				self.labelRssi.center = _barsView.center;
-				self.labelRssi.frame = CGRectMake(0, _barsView.frame.size.height - 5, _barsView.frame.size.width, 8);
-				NSString* rssiSignal = nil;
-				@try {
-					rssiSignal = [@([self.network rssi]) stringValue];
-				} @catch(NSException* ex) {
-					
-				}
-				[self.labelRssi setText:rssiSignal];
-				[self.labelRssi setBackgroundColor:[UIColor clearColor]];
-				[self.labelRssi setNumberOfLines:0];
-				self.labelRssi.font = [UIFont systemFontOfSize:7];
-				self.labelRssi.textAlignment = NSTextAlignmentCenter;
-				self.labelRssi.adjustsFontSizeToFitWidth = YES;
-				if([_barsView viewWithTag:4456]==nil) {
-					[_barsView addSubview:self.labelRssi];
-				}
-				
-				if(!self.labelCan) {
-					self.labelCan = (UILabel *)[_barsView viewWithTag:4457]?:[[UILabel alloc] init];
-					self.labelCan.tag = 4457;
-				}
-				[self.labelCan setText:nil];
-				self.labelCan.center = _barsView.center;
-				self.labelCan.frame = CGRectMake(0, 0 - 2, _barsView.frame.size.width, 8);
-				NSString* canNumber = nil;
-				@try {
-					canNumber = [[self.network channel] stringValue];
-					if(canNumber) {
-						canNumber = [NSString stringWithFormat:@"Ch: %@", canNumber];
-					}
-				} @catch(NSException* ex) {
-					
-				}
-				[self.labelCan setText:canNumber];
-				[self.labelCan setBackgroundColor:[UIColor clearColor]];
-				[self.labelCan setNumberOfLines:0];
-				self.labelCan.font = [UIFont systemFontOfSize:7];
-				self.labelCan.textAlignment = NSTextAlignmentCenter;
-				self.labelCan.adjustsFontSizeToFitWidth = YES;
-				if([_barsView viewWithTag:4457]==nil) {
-					[_barsView addSubview:self.labelCan];
-				}
-			}
-			
-			// iOS 16 主路径：把详情写进副标题，一行看全（信号 · 信道 · 加密 · BSSID）。
-			// 注意 layoutSubviews 会反复调用，这里必须「覆盖」而不是「追加」，
-			// 否则文案会越滚越长。
-			{
-				NSString *detail = GWDetailString(self.network, GWFormatRssi(self.network), showMacAddress);
-				if (detail.length && [self respondsToSelector:@selector(setSubtitle:)]) {
-					[self setSubtitle:detail];
-				}
-			}
-		
 		}
-	}@catch(NSException* ex) {
+	} @catch (NSException* ex) {
 	}
-	
+
 	%orig;
-	
+
+	// 副标题放在 %orig 之后写：系统自己的 layoutSubviews 会重设这个标签，
+	// 先写会被覆盖掉。这里每帧重算一次，且是「覆盖」不是「追加」，
+	// 不会出现文案越滚越长。
+	@try {
+		if (Enabled && self.network) {
+			NSString *detail = GWDetailString(self.network, GWFormatRssi(self.network), showMacAddress);
+			if (detail.length && [self respondsToSelector:@selector(setSubtitle:)]) {
+				[self setSubtitle:detail];
+
+				// 强制单行 + 超长自动缩字号：内容再长也不会折成第二行把行高撑开。
+				UILabel *sub = nil;
+				@try {
+					if ([self respondsToSelector:@selector(detailTextLabel)]) sub = self.detailTextLabel;
+				} @catch (__unused NSException *e) {
+				}
+				if (!sub) sub = (UILabel *)GWIVarValue(self, @[@"_subtitleLabel", @"_detailLabel", @"_subtitle", @"_statusLabel"]);
+				if ([sub isKindOfClass:[UILabel class]]) {
+					sub.numberOfLines = 1;
+					sub.lineBreakMode = NSLineBreakByTruncatingTail;
+					sub.adjustsFontSizeToFitWidth = YES;
+					sub.minimumScaleFactor = 0.7;
+				}
+			}
+		}
+	} @catch (NSException* ex) {
+	}
 }
 %end
 
