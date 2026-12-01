@@ -247,6 +247,11 @@ static NSString *WENQREscape(NSString *s)
 	return @{ @"ssid": ssid, @"password": pass, @"security": @(security) };
 }
 
++ (NSString *)wifienhancer_passwordForSSID:(NSString *)ssid
+{
+	return WENPasswordForSSID(ssid);
+}
+
 + (NSString *)wifienhancer_payloadForSSID:(NSString *)ssid
 								 password:(NSString *)password
 							 securityMode:(NSInteger)securityMode

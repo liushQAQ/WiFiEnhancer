@@ -14,49 +14,14 @@
 #define WEN_NOTIFY_SETTINGS "com.liush.wifienhancer/SettingsChanged"
 
 static BOOL Enabled;
-static BOOL showKnowNetworks;
 static BOOL removeRSSILimit;
 static BOOL showMacAddress;
 
 
-// v2.5.0：已知网络页密码只读 helper dump 的缓存文件。
-// 根因：Preferences 进程没有 wifi.manager-access，WiFiManagerClientCreate /
-// WiFiNetworkCopyPassword 在 XPC 握手期 SIGBUS（信号级，@try 抓不住）——
-// 这就是「点已知网络闪退」的真正原因，判空/ARC 桥接都救不了。
-// 现在 Preferences 侧彻底不碰 MobileWiFi 密码 API，只读磁盘缓存，永不崩。
-static NSDictionary* knownPasswordsCache()
-{
-	static NSDictionary *cache = nil;
-	static time_t lastLoad = 0;
-	time_t now = [[NSDate date] timeIntervalSince1970];
-	if (!cache || (now - lastLoad) > 3) {
-		NSString *path = @"/var/mobile/Library/Caches/com.liush.wifienhancer/known_passwords.plist";
-		NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
-		cache = d ?: @{};
-		lastLoad = now;
-	}
-	return cache;
-}
-
-static NSString* getPassForNetworkName(NSString* networkName)
-{
-	if (!networkName.length) return nil;
-	@try {
-		NSString *pass = knownPasswordsCache()[networkName];
-		return [pass isKindOfClass:[NSString class]] ? pass : nil;
-	} @catch(NSException* ex) {
-		return nil;
-	}
-}
-
-static NSString* getPassForNetworkAtIndex(int Index)
-{
-	// 已存网络列表顺序在缓存里没保留，按 index 取不稳定；已知网络页新版
-	// 走 getPassForNetworkName(cell.textLabel.text)，这里仅旧类兜底返回空，
-	// 绝不调 MobileWiFi（会 SIGBUS 闪退）。
-	return nil;
-}
-
+// v2.6.0：彻底不 hook 系统「已知网络」页。
+// 该系统页在 iOS 16 多巴胺上 hook cellForRow 会闪退（无论纯 frame 还是只读缓存，
+// 根源是 hook 系统私有 VC 的 tableView 方法本身触发 SIGBUS/约束崩溃，@try 抓不住）。
+// 已存网络密码改在插件自己的设置面板里做独立列表页展示，绝不碰系统页。
 static NSString* stringForSecurityMode(int securityMode)
 {
 	switch(securityMode)
@@ -559,7 +524,9 @@ static NSString* WENDetailString(WFNetworkScanRecord *net, NSString *rssiStr, BO
 		}
 		if(id _manager = (id)object_getIvar(self, class_getInstanceVariable([self class], "_manager"))) {
 			MSHookIvar<int>(_manager, "_rssiThreshold") = Enabled&&removeRSSILimit?(-1000):(-80);
-			MSHookIvar<BOOL>(_manager, "_showKnownNetworksUI") = Enabled&&showKnowNetworks?YES:NO;
+			// v2.6.0：强制隐藏系统「已知网络」入口。iOS 16 多巴胺上该页一点就闪退，
+			// 已存网络密码改在插件设置面板的独立列表页显示（见 WiFiEnhancerPasswordsController）。
+			MSHookIvar<BOOL>(_manager, "_showKnownNetworksUI") = NO;
 		}
 	} @catch(NSException* ex) {
 	}
@@ -589,38 +556,6 @@ static NSString* WENDetailString(WFNetworkScanRecord *net, NSString *rssiStr, BO
 		[tableV reloadData];
 	}
 }
-%end
-
-%hook APKnownNetworksController
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
-{
-	UITableViewCell* cell = %orig;
-	cell.detailTextLabel.text = getPassForNetworkAtIndex(indexPath.row)?:@"";
-	return cell;	
-}
-%new
-- (BOOL)tableView:(UITableView *)tableView shouldShowMenuForRowAtIndexPath:(NSIndexPath *)indexPath
-{
-    return YES;
-}
-%new
-- (BOOL)tableView:(UITableView *)tableView canPerformAction:(SEL)action forRowAtIndexPath:(NSIndexPath *)indexPath withSender:(id)sender
-{
-    return (action == @selector(copy:));
-}
-%new
-- (void)tableView:(UITableView *)tableView performAction:(SEL)action forRowAtIndexPath:(NSIndexPath *)indexPath withSender:(id)sender
-{
-    if(action == @selector(copy:)) {
-		@try {
-			UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
-			if(cell) {
-				[[UIPasteboard generalPasteboard] setString:cell.detailTextLabel.text];
-			}
-		} @catch(NSException* ex) {
-		}
-    }
-}	
 %end
 
 %end // end Group iOS10
@@ -869,22 +804,28 @@ static WFNetworkListController* currDelegate;
 - (void)wifienhancer_showQRCode:(id)sender
 {
 	@try {
-		// 走 WiFiEnhancerQR 的安全读取（dlsym + 全程判空），不再用
-		// hook 里那套直接链 MobileWiFi 的 getPassForNetworkName——
-		// 那套在没 entitlement 的进程里会崩，已知网络页闪退就是它引起的。
-		NSDictionary *info = [WiFiEnhancerQR wifienhancer_currentWiFiInfo];
-		NSString *ssid = info[@"ssid"];
-		NSString *pass = info[@"password"];
-		NSInteger mode = [info[@"security"] integerValue];
-		if (!ssid.length) {
-			// 退路：从 WiFi 页当前网络对象直接取名字（不取密码）
-			@try {
-				WFNetworkScanRecord *cur = [self currentNetwork];
+		// v2.6.0：SSID 必须用 WiFi 页现场实时数据 [self currentNetwork]，
+		// 不能用引擎快照（snapshot.json 几秒才写一次，切网/漫游后滞后 →
+		// 之前弹出的二维码是上一条 WiFi 的，老总实测"不是当前连接的"）。
+		NSString *ssid = nil;
+		NSInteger mode = 4;  // 默认 WPA
+		@try {
+			WFNetworkScanRecord *cur = [self currentNetwork];
+			if (cur) {
 				ssid = cur.ssid;
 				mode = (NSInteger)[cur securityMode];
-			} @catch(NSException* ex) {
 			}
+		} @catch(NSException* ex) {
+			ssid = nil;
 		}
+		// 现场拿不到才退到快照（面板入口那条路径没现场对象）
+		if (!ssid.length) {
+			NSDictionary *info = [WiFiEnhancerQR wifienhancer_currentWiFiInfo];
+			ssid = info[@"ssid"];
+			mode = [info[@"security"] integerValue];
+		}
+		// 密码按现场实时 SSID 查缓存（不是按快照的旧 SSID）
+		NSString *pass = [WiFiEnhancerQR wifienhancer_passwordForSSID:ssid];
 		[WiFiEnhancerQR wifienhancer_presentForSSID:ssid
 										  password:pass
 									  securityMode:mode
@@ -928,10 +869,9 @@ static WFNetworkListController* currDelegate;
 %hook WFClient
 - (BOOL)isKnownNetworkUIEnabled
 {
-	if(Enabled&&showKnowNetworks) {
-		return YES;
-	}
-	return %orig;
+	// v2.6.0：不再强制打开系统「已知网络」入口（iOS 16 上该页闪退）。
+	// 已存网络密码在插件设置面板的「已存网络密码」页查看。
+	return NO;
 }
 %end
 
@@ -945,85 +885,9 @@ static WFNetworkListController* currDelegate;
 }
 %end
 
-%hook WFKnownNetworksViewController
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
-{
-	UITableViewCell* cell = %orig;
-	@try {
-		// 先清掉本插件以前加过的标签。用遍历而不是 viewWithTag：
-		// 老代码把约束加在 cell 上、label 却在 contentView 里，iOS 16 在
-		// layout 阶段解约束时抛异常（@try 抓不住）→ 已知网络页一点就闪退。
-		// 现在只保留纯 frame + autoresizing，不碰任何 AutoLayout 约束。
-		for (UIView *sub in [cell.contentView.subviews copy]) {
-			if (sub.tag == 6532) [sub removeFromSuperview];
-		}
-		UILabel *countLabel = [[UILabel alloc] init];
-		countLabel.tag = 6532;
-		countLabel.backgroundColor = [UIColor clearColor];
-		countLabel.numberOfLines = 1;
-		countLabel.font = [UIFont systemFontOfSize:11];
-		countLabel.textColor = [UIColor grayColor];
-		countLabel.textAlignment = NSTextAlignmentRight;
-		countLabel.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
-			UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
-		CGFloat cw = CGRectGetWidth(cell.contentView.bounds);
-		CGFloat ch = CGRectGetHeight(cell.contentView.bounds);
-		countLabel.frame = CGRectMake(cw - 200.0, 0, 180.0, ch);
-		[cell.contentView addSubview:countLabel];
-		countLabel.text = getPassForNetworkName(cell.textLabel.text) ?: @"";
-	} @catch(NSException* ex) {
-	}
-	
-	return cell;	
-}
-%new
-- (BOOL)tableView:(UITableView *)tableView shouldShowMenuForRowAtIndexPath:(NSIndexPath *)indexPath
-{
-    return YES;
-}
-%new
-- (BOOL)tableView:(UITableView *)tableView canPerformAction:(SEL)action forRowAtIndexPath:(NSIndexPath *)indexPath withSender:(id)sender
-{
-    return (action == @selector(copy:));
-}
-%new
-- (void)tableView:(UITableView *)tableView performAction:(SEL)action forRowAtIndexPath:(NSIndexPath *)indexPath withSender:(id)sender
-{
-    if (action == @selector(copy:)) {
-		@try {
-			UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
-			UIPasteboard *pasteBoard = [UIPasteboard generalPasteboard];
-			[pasteBoard setString:getPassForNetworkName(cell.textLabel.text)?:@""];
-		} @catch(NSException* ex) {
-		}
-    }
-}	
-%end
-
-%hook WFKnownNetworkDetailsViewController
-%new
-- (BOOL)tableView:(UITableView *)tableView shouldShowMenuForRowAtIndexPath:(NSIndexPath *)indexPath
-{
-    return YES;
-}
-%new
-- (BOOL)tableView:(UITableView *)tableView canPerformAction:(SEL)action forRowAtIndexPath:(NSIndexPath *)indexPath withSender:(id)sender
-{
-    return (action == @selector(copy:));
-}
-%new
-- (void)tableView:(UITableView *)tableView performAction:(SEL)action forRowAtIndexPath:(NSIndexPath *)indexPath withSender:(id)sender
-{
-    if (action == @selector(copy:)) {
-		@try {
-			UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
-			UIPasteboard *pasteBoard = [UIPasteboard generalPasteboard];
-			[pasteBoard setString:cell.detailTextLabel.text];
-		} @catch(NSException* ex) {
-		}
-    }
-}	
-%end
+// v2.6.0：WFKnownNetworksViewController / WFKnownNetworkDetailsViewController
+// 两个已知网络页 hook 已整体移除（点进去闪退，根治方案见设置面板独立密码列表页）。
+// 系统「已知网络」页恢复原生，本插件不再往它的 cell 里塞任何东西。
 
 %end // end Group iOS11
 
@@ -1034,7 +898,6 @@ static void settingsChangedWiFiEnhancer(CFNotificationCenterRef center, void *ob
 	@autoreleasepool {
 		NSDictionary *Prefs = [[[NSDictionary alloc] initWithContentsOfFile:@PLIST_PATH_Settings]?:@{} copy];
 		Enabled = (BOOL)[Prefs[@"Enabled"]?:@YES boolValue];
-		showKnowNetworks = (BOOL)[Prefs[@"showKnowNetworks"]?:@YES boolValue];
 		removeRSSILimit = (BOOL)[Prefs[@"removeRSSILimit"]?:@YES boolValue];
 		showMacAddress = (BOOL)[Prefs[@"showMacAddress"]?:@YES boolValue];
 	}

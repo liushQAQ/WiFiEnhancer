@@ -4,6 +4,7 @@
 #import <UIKit/UIKit.h>
 
 #import "WiFiEnhancerWhitelistController.h"
+#import "WiFiEnhancerPasswordsController.h"
 #import "WiFiEnhancerPreferences.h"
 #import "WiFiEnhancerConfig.h"
 #import "WiFiEnhancerLog.h"
@@ -88,11 +89,24 @@
 		[specifiers addObject:spec];
 
 		[specifiers addObject:[self gw_switchNamed:@"解除信号强度限制" key:@"removeRSSILimit"]];
-		[specifiers addObject:[self gw_switchNamed:@"显示已保存的网络" key:@"showKnowNetworks"]];
 		[specifiers addObject:[self gw_switchNamed:@"显示 MAC 地址 (BSSID)" key:@"showMacAddress"]];
 
 		spec = [PSSpecifier emptyGroupSpecifier];
 		[spec setProperty:@"iOS 16 起系统默认隐藏弱信号网络，打开「解除信号强度限制」才能扫到" forKey:@"footerText"];
+		[specifiers addObject:spec];
+
+		// v2.6.0：系统「已知网络」页 hook 会闪退，已彻底移除；
+		// 已存网络密码改在这个独立列表页显示，只读 helper 缓存，绝不碰系统页。
+		PSSpecifier* passwordsLink = [PSSpecifier preferenceSpecifierNamed:@"已存网络密码"
+																   target:self
+																	  set:NULL
+																	  get:NULL
+																   detail:[WiFiEnhancerPasswordsController class]
+																	 cell:PSLinkCell
+																	 edit:nil];
+		[specifiers addObject:passwordsLink];
+		spec = [PSSpecifier emptyGroupSpecifier];
+		[spec setProperty:@"点开查看/复制所有已存 WiFi 的密码。系统原生的「已知网络」页本插件已不再改动，不会再闪退。" forKey:@"footerText"];
 		[specifiers addObject:spec];
 
 		// ---- 自动择优切换（与显示功能完全独立，默认关）----
@@ -170,7 +184,7 @@
 		[self wifienhancer_addButton:@"项目主页（GitHub）" action:@selector(wifienhancer_openProjectPage:) to:specifiers];
 
 		spec = [PSSpecifier emptyGroupSpecifier];
-		[spec setProperty:@"WiFi增强 2.5.0 · 基于 julioverne 开源项目 · iOS 16 rootless 适配：liush" forKey:@"footerText"];
+		[spec setProperty:@"WiFi增强 2.6.0 · 基于 julioverne 开源项目 · iOS 16 rootless 适配：liush" forKey:@"footerText"];
 		[specifiers addObject:spec];
 
 		_specifiers = [specifiers copy];

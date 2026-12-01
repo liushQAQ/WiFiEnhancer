@@ -12,6 +12,10 @@
 // 返回 @{ @"ssid":NSString, @"password":NSString(可空), @"security":NSNumber }
 + (NSDictionary *)wifienhancer_currentWiFiInfo;
 
+// 按指定 SSID 从密码缓存取密码（WiFi 页现场拿到的实时 SSID 用它查）。
+// 只读磁盘缓存，不碰 MobileWiFi，Preferences 进程安全。
++ (NSString *)wifienhancer_passwordForSSID:(NSString *)ssid;
+
 // 拼扫码串：securityMode 用 kCWSecurity* 枚举（与 hook 里同一套值）
 + (NSString *)wifienhancer_payloadForSSID:(NSString *)ssid
                                  password:(NSString *)password
