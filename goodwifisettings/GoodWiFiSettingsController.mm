@@ -113,11 +113,8 @@
 	}
 }
 
-- (void)_returnKeyPressed:(id)arg1
-{
-	[super _returnKeyPressed:arg1];
-	[self.view endEditing:YES];
-}
+// 原版覆写 PSListController 的私有 _returnKeyPressed: 只为收键盘；
+// theos 的 PSListController.h 没暴露该方法，且本面板没有输入框，直接去掉。
 
 - (void)HeaderCell
 {
