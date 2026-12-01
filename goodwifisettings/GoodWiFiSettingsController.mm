@@ -38,7 +38,7 @@
 		NSMutableArray* specifiers = [NSMutableArray array];
 		PSSpecifier* spec;
 
-		[specifiers addObject:[self gw_switchNamed:@"启用 GoodWiFi" key:@"Enabled"]];
+		[specifiers addObject:[self gw_switchNamed:@"启用 WiFi增强" key:@"Enabled"]];
 
 		spec = [PSSpecifier emptyGroupSpecifier];
 		[spec setProperty:@"打开后回到 WiFi 列表即可看到信号值 / 信道 / 加密方式" forKey:@"footerText"];
@@ -63,7 +63,7 @@
 		[specifiers addObject:spec];
 
 		spec = [PSSpecifier emptyGroupSpecifier];
-		[spec setProperty:@"GoodWiFi 1.0.0 · 基于 julioverne 开源项目 · iOS 16 rootless 适配：liush" forKey:@"footerText"];
+		[spec setProperty:@"WiFi增强 1.1.0 · 基于 julioverne 开源项目 · iOS 16 rootless 适配：liush" forKey:@"footerText"];
 		[specifiers addObject:spec];
 
 		_specifiers = [specifiers copy];
@@ -125,8 +125,8 @@
 		CGRect botFrame = CGRectMake(0, 62, width, 28);
 
 		_label = [[UILabel alloc] initWithFrame:frame];
-		_label.font = [UIFont fontWithName:@"HelveticaNeue-UltraLight" size:44];
-		[_label setText:@"GoodWiFi"];
+		_label.font = [UIFont fontWithName:@"HelveticaNeue-UltraLight" size:38];
+		[_label setText:@"WiFi增强"];
 		[_label setBackgroundColor:[UIColor clearColor]];
 		_label.textColor = [UIColor labelColor];
 		_label.textAlignment = NSTextAlignmentCenter;
@@ -134,7 +134,7 @@
 
 		underLabel = [[UILabel alloc] initWithFrame:botFrame];
 		underLabel.font = [UIFont fontWithName:@"HelveticaNeue-Light" size:13];
-		[underLabel setText:@"iOS 16 · 信号 / 信道 / 加密 一览"];
+		[underLabel setText:@"iOS 16 · 信号 / 频段 / 信道 / 加密"];
 		[underLabel setBackgroundColor:[UIColor clearColor]];
 		underLabel.textColor = [UIColor secondaryLabelColor];
 		underLabel.textAlignment = NSTextAlignmentCenter;
@@ -158,7 +158,7 @@
 - (void)loadView
 {
 	[super loadView];
-	self.title = @"GoodWiFi";
+	self.title = @"WiFi增强";
 	[self HeaderCell];
 }
 

@@ -155,6 +155,22 @@ static NSString* GWShortSecurity(int mode)
 	return nil;
 }
 
+// 频段判定：按信道号，不看 SSID 名字（SSID 里带 "5G" 的 2.4G 热点很常见）。
+// ch 1~14 = 2.4G；15~177 = 5G；更高留给 6E。
+static NSString* GWBandString(WFNetworkScanRecord *net)
+{
+	@try {
+		NSNumber *ch = [net channel];
+		if (!ch) return nil;
+		NSInteger c = [ch integerValue];
+		if (c >= 1 && c <= 14) return @"2.4G";
+		if (c > 14 && c <= 177) return @"5G";
+		if (c > 177) return @"6G";
+	} @catch (NSException *e) {
+	}
+	return nil;
+}
+
 // 拼一行详情：-95dBm·Ch2·WPA2·74:7D:24:C0:01:2B（BSSID 受开关控制）
 // 全部用无空格分隔符，是因为副标题可用宽度只有 210~240pt；
 // 带空格时「-95 dBm · Ch 2 · WPA/Mix · BSSID」会超出并被折成两行。
@@ -459,7 +475,7 @@ static WFNetworkScanRecord* networkForName(NSString* name)
 
 	%orig;
 
-	// 副标题放在 %orig 之后写：系统自己的 layoutSubviews 会重设这个标签，
+	// 副标题 + 频段标签都放在 %orig 之后写：系统自己的 layoutSubviews 会重设这些标签，
 	// 先写会被覆盖掉。这里每帧重算一次，且是「覆盖」不是「追加」，
 	// 不会出现文案越滚越长。
 	@try {
@@ -482,6 +498,42 @@ static WFNetworkScanRecord* networkForName(NSString* name)
 					sub.minimumScaleFactor = 0.7;
 				}
 			}
+
+			// 频段标签（2.4G / 5G / 6G）贴在信号图标正下方。
+			// 坐标是从图标「真实 frame」换算到 contentView 系得到的，不是 iOS11 那套
+			// 硬编码偏移——所以不会再压到原生图标上；下面放不开就自动翻到图标上方。
+			// 全表只有这一处显示频段，副标题里不再重复。
+			UIImageView *bar = (UIImageView *)GWIVarValue(self, @[@"_signalImageView", @"_barsImageView", @"_signalView", @"_wifiImageView"]);
+			NSString *bandText = GWBandString(self.network);
+			UILabel *band = (UILabel *)[self.contentView viewWithTag:4460];
+			if (bar && bar.superview && bandText.length) {
+				if (!band) {
+					band = [[UILabel alloc] init];
+					band.tag = 4460;
+					band.backgroundColor = [UIColor clearColor];
+					band.textAlignment = NSTextAlignmentCenter;
+					band.numberOfLines = 1;
+					band.font = [UIFont boldSystemFontOfSize:7.5];
+					band.adjustsFontSizeToFitWidth = YES;
+					band.minimumScaleFactor = 0.8;
+					[self.contentView addSubview:band];
+				}
+				CGRect iconRect = [bar convertRect:bar.bounds toView:self.contentView];
+				CGFloat bh = 8.0, gap = 1.5;
+				CGFloat by = CGRectGetMaxY(iconRect) + gap;
+				CGFloat limit = CGRectGetHeight(self.contentView.bounds) - 1.0;
+				if (by + bh > limit) by = MAX(CGRectGetMinY(iconRect) - bh - gap, 0);
+				CGFloat bw = MAX(CGRectGetWidth(iconRect) + 10.0, 26.0);
+				band.frame = CGRectMake(CGRectGetMidX(iconRect) - bw / 2.0, by, bw, bh);
+				band.text = bandText;
+				band.textColor = [bandText isEqualToString:@"5G"] ? [UIColor systemBlueColor] : [UIColor secondaryLabelColor];
+				band.hidden = NO;
+			} else if (band) {
+				band.hidden = YES;
+			}
+		} else {
+			UILabel *band = (UILabel *)[self.contentView viewWithTag:4460];
+			if (band) band.hidden = YES;
 		}
 	} @catch (NSException* ex) {
 	}

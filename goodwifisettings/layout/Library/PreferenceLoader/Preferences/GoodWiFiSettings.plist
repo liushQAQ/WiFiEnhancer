@@ -13,7 +13,7 @@
 		<key>icon</key>
 		<string>icon.png</string>
 		<key>label</key>
-		<string>GoodWiFi</string>
+		<string>WiFi增强</string>
 		<!-- 必须有这个：告诉 PreferenceLoader 这是自带 controller 的 bundle，
 		     缺了它就当普通 cell 处理，设置页里根本不出条目 -->
 		<key>isController</key>
