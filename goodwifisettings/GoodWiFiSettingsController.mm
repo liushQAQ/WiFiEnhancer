@@ -20,6 +20,11 @@
 // 统一样式的开关项
 - (PSSpecifier *)gw_switchNamed:(NSString *)name key:(NSString *)key
 {
+	return [self gw_switchNamed:name key:key def:@YES];
+}
+
+- (PSSpecifier *)gw_switchNamed:(NSString *)name key:(NSString *)key def:(id)def
+{
 	PSSpecifier *spec = [PSSpecifier preferenceSpecifierNamed:name
 													   target:self
 														  set:@selector(setPreferenceValue:specifier:)
@@ -28,7 +33,23 @@
 														 cell:PSSwitchCell
 														 edit:nil];
 	[spec setProperty:key forKey:@"key"];
-	[spec setProperty:@YES forKey:@"default"];
+	[spec setProperty:def forKey:@"default"];
+	return spec;
+}
+
+// 数字/文本输入项（阈值、白名单）
+- (PSSpecifier *)gw_textNamed:(NSString *)name key:(NSString *)key def:(id)def placeholder:(NSString *)ph
+{
+	PSSpecifier *spec = [PSSpecifier preferenceSpecifierNamed:name
+													   target:self
+														  set:@selector(setPreferenceValue:specifier:)
+														  get:@selector(readPreferenceValue:)
+													   detail:nil
+														 cell:PSEditTextCell
+														 edit:nil];
+	[spec setProperty:key forKey:@"key"];
+	[spec setProperty:def forKey:@"default"];
+	if (ph.length) [spec setProperty:ph forKey:@"placeholder"];
 	return spec;
 }
 
@@ -52,6 +73,23 @@
 		[spec setProperty:@"iOS 16 起系统默认隐藏弱信号网络，打开「解除信号强度限制」才能扫到" forKey:@"footerText"];
 		[specifiers addObject:spec];
 
+		// ---- 自动择优切换（与显示功能完全独立，默认关）----
+		[specifiers addObject:[self gw_switchNamed:@"自动切换到更强的 WiFi" key:@"AutoSwitch" def:@NO]];
+
+		spec = [PSSpecifier emptyGroupSpecifier];
+		[spec setProperty:@"跌破阈值才扫描，扫到更强的已知网络才切换；未连接时不会主动扫描。" forKey:@"footerText"];
+		[specifiers addObject:spec];
+
+		[specifiers addObject:[self gw_textNamed:@"2.4G 触发阈值 (dBm)" key:@"forceThreshold" def:@(-75) placeholder:@"-75"]];
+		[specifiers addObject:[self gw_textNamed:@"5G 触发阈值 (dBm)" key:@"triggerThreshold5G" def:@(-72) placeholder:@"-72"]];
+		[specifiers addObject:[self gw_textNamed:@"目标阈值 (dBm)" key:@"intervalThreshold" def:@(-70) placeholder:@"-70"]];
+		[specifiers addObject:[self gw_textNamed:@"优先白名单（逗号分隔）" key:@"whitelist" def:@"" placeholder:@"家里WiFi,公司WiFi"]];
+		[specifiers addObject:[self gw_switchNamed:@"锁屏时不扫描" key:@"skipWhenLocked" def:@YES]];
+
+		spec = [PSSpecifier emptyGroupSpecifier];
+		[spec setProperty:@"白名单是「加分项」不是门槛：同名信号相差不大时优先连白名单里的。改完登录一次生效。" forKey:@"footerText"];
+		[specifiers addObject:spec];
+
 		spec = [PSSpecifier preferenceSpecifierNamed:@"恢复默认设置"
 											  target:self
 												 set:NULL
@@ -63,7 +101,7 @@
 		[specifiers addObject:spec];
 
 		spec = [PSSpecifier emptyGroupSpecifier];
-		[spec setProperty:@"WiFi增强 1.1.0 · 基于 julioverne 开源项目 · iOS 16 rootless 适配：liush" forKey:@"footerText"];
+		[spec setProperty:@"WiFi增强 1.2.0 · 基于 julioverne 开源项目 · iOS 16 rootless 适配：liush" forKey:@"footerText"];
 		[specifiers addObject:spec];
 
 		_specifiers = [specifiers copy];
@@ -94,7 +132,8 @@
 {
 	@autoreleasepool {
 		NSMutableDictionary *Prefs = [[NSMutableDictionary alloc] initWithContentsOfFile:@PLIST_PATH_Settings]?:[NSMutableDictionary dictionary];
-		NSString *key = [specifier identifier];
+		// 写入键必须取 spec 的 key 属性，不能用 identifier（identifier 可能是显示名）。
+		NSString *key = [specifier propertyForKey:@"key"] ?: [specifier identifier];
 		if (key) Prefs[key] = value;
 		[Prefs writeToFile:@PLIST_PATH_Settings atomically:YES];
 		notify_post(GW_NOTIFY_SETTINGS);
@@ -108,7 +147,8 @@
 {
 	@autoreleasepool {
 		NSDictionary *Prefs = [[NSDictionary alloc] initWithContentsOfFile:@PLIST_PATH_Settings];
-		id v = Prefs[[specifier identifier]];
+		NSString *key = [specifier propertyForKey:@"key"] ?: [specifier identifier];
+		id v = key ? Prefs[key] : nil;
 		return v ?: [specifier properties][@"default"];
 	}
 }

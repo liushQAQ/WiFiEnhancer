@@ -1,4 +1,7 @@
 #import "GoodWiFi.h"
+// 自动择优切换引擎（同一份 dylib 内，SpringBoard 侧运行）
+#import "LiushWiFiStrongestConfig.h"
+#import "LiushWiFiStrongestEngine.h"
 
 
 #define NSLog1(...)
@@ -722,6 +725,21 @@ static void settingsChangedGoodWiFi(CFNotificationCenterRef center, void *observ
 %ctor
 {
 	@autoreleasepool {
+		// 本 dylib 同时注入 SpringBoard 与 Preferences（见 GoodWiFi.plist）。
+		// SpringBoard 里只跑自动择优切换引擎——WiFi 页那些 hook 目标在 SpringBoard
+		// 里压根不存在，而且没必要把 WiFiKit 再拉一遍，直接分流。
+		NSString *procName = [[NSProcessInfo processInfo] processName];
+		if ([procName isEqualToString:@"SpringBoard"]) {
+			// 只读配置快照，不扫描；节奏完全交给引擎自己的定时器。
+			[LiushWiFiStrongestConfig liush_wifistrongest_shared];
+			// 部分重启路径不走 applicationDidFinishLaunching，补一条兜底启动。
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)),
+						   dispatch_get_main_queue(), ^{
+				[[LiushWiFiStrongestEngine liush_wifistrongest_shared] liush_wifistrongest_start];
+			});
+			return;
+		}
+
 		CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, settingsChangedGoodWiFi, CFSTR(GW_NOTIFY_SETTINGS), NULL, CFNotificationSuspensionBehaviorCoalesce);
 		settingsChangedGoodWiFi(NULL, NULL, NULL, NULL, NULL);
 		dlopen("/System/Library/PreferenceBundles/AirPortSettings.bundle/AirPortSettings", RTLD_LAZY);

@@ -7,6 +7,8 @@
 		<key>Bundles</key>
 		<array>
 			<string>com.apple.Preferences</string>
+			<!-- SpringBoard：自动择优切换引擎（决策）在这里跑 -->
+			<string>com.apple.springboard</string>
 		</array>
 	</dict>
 </dict>
