@@ -2,10 +2,10 @@ Package: com.liush.wifienhancer
 Name: WiFi增强
 Depends: ellekit, preferenceloader, firmware (>= 15.0)
 Conflicts: com.liush.goodwifi16, com.liush.wifistrongest, com.julioverne.goodwifi, com.daodao.goodwifi, com.daodao.goodwifi16, com.qms.goodwifi, com.hk.goodwifi
-Description: 在系统 WiFi 页直接显示信号值(dBm)、频段(2.4G/5G)、信道、加密方式、BSSID；解除 RSSI 显示限制、显示已知网络；内置自动择优切换（跌破阈值自动连更强的已知 WiFi）。基于 julioverne 开源 GoodWiFi 适配 iOS 16 多巴胺(rootless)。
+Description: 在系统 WiFi 页直接显示信号值(dBm)、频段(2.4G/5G)、协议代际(WiFi4/5/6)、信道、加密方式、BSSID；解除 RSSI 显示限制、显示已知网络；内置自动择优切换（跌破阈值自动连更强的已知 WiFi）。基于 julioverne 开源 GoodWiFi 适配 iOS 16 多巴胺(rootless)。
 Replaces: com.liush.wifistrongest
 Maintainer: liush
 Author: julioverne & liush
 Section: Liush-Tweaks
 Architecture: iphoneos-arm64
-Version: 2.1.0
+Version: 2.2.0

@@ -174,6 +174,194 @@ static NSString* WENBandString(WFNetworkScanRecord *net)
 	return nil;
 }
 
+// ---- 协议代际（WiFi4 / WiFi5 / WiFi6）----
+// 只看真实能力位，不看 SSID 名字、不按频段猜：
+//   802.11n  = HT  Capabilities，IE 45
+//   802.11ac = VHT Capabilities，IE 191
+//   802.11ax = HE  Capabilities，扩展 IE 255/35
+// 数据来源按可靠性依次尝试：ieData（方法/KVC）→ attributes 里的原始 IE → phyMode 能力位。
+// 全都拿不到就返回 nil，宁可不显示也不瞎猜。
+static BOOL WENParseIEList(const uint8_t *p, NSUInteger n, NSUInteger start,
+						   BOOL *outHT, BOOL *outVHT, BOOL *outHE)
+{
+	NSUInteger i = start;
+	while (i + 2 <= n) {
+		uint8_t eid = p[i];
+		uint8_t len = p[i + 1];
+		if (i + 2 + (NSUInteger)len > n) return NO;	// 长度越界 → 这段不是合法 IE 链
+		const uint8_t *body = p + i + 2;
+		if (eid == 45) {								// HT Capabilities
+			*outHT = YES;
+		} else if (eid == 191) {						// VHT Capabilities
+			*outVHT = YES;
+		} else if (eid == 255 && len >= 1 && body[0] == 35) {	// HE Capabilities
+			*outHE = YES;
+		}
+		i += 2 + (NSUInteger)len;
+	}
+	return (i == n);
+}
+
+static void WENScanIEs(NSData *data, BOOL *ht, BOOL *vht, BOOL *he)
+{
+	if (![data isKindOfClass:[NSData class]] || data.length < 4) return;
+	const uint8_t *p = (const uint8_t *)data.bytes;
+	NSUInteger n = data.length;
+	BOOL a = NO, b = NO, c = NO;
+	if (WENParseIEList(p, n, 0, &a, &b, &c)) {
+		*ht = *ht || a; *vht = *vht || b; *he = *he || c;
+		return;
+	}
+	// 部分系统给的是整段 beacon 帧体：跳过 8(时间戳)+2(信标间隔)+2(能力) 再解析
+	a = b = c = NO;
+	if (WENParseIEList(p, n, 12, &a, &b, &c)) {
+		*ht = *ht || a; *vht = *vht || b; *he = *he || c;
+	}
+}
+
+// Apple80211 的 PHYMode 是能力位掩码：A=1 B=2 G=4 N=8 AC=16 AX=32
+// 最后一道兜底：从 MobileWiFi 里按 BSSID 找那条「已保存网络」读 PHYMode。
+// dlsym 动态取符号——符号不存在也不会让链接失败（老 SDK 头里没这个声明）。
+static NSInteger WENPhyModeFromSavedNetwork(NSString *bssid)
+{
+	if (!bssid.length) return -1;
+	static CFTypeRef (*getProp)(WiFiNetworkRef, CFStringRef) = NULL;
+	static BOOL resolved = NO;
+	if (!resolved) {
+		resolved = YES;
+		getProp = (CFTypeRef (*)(WiFiNetworkRef, CFStringRef))dlsym(RTLD_DEFAULT, "WiFiNetworkGetProperty");
+	}
+	if (!getProp) return -1;
+	NSInteger mode = -1;
+	@try {
+		CFArrayRef nets = networksListArr();
+		if (!nets) return -1;
+		for (id obj in (__bridge NSArray *)nets) {
+			CFTypeRef bRef = getProp((__bridge WiFiNetworkRef)obj, CFSTR("BSSID"));
+			if (!bRef) continue;						// Get 语义返回 +0，不释放
+			NSString *sb = [NSString stringWithString:(__bridge NSString *)bRef];
+			if (![sb caseInsensitiveCompare:bssid]) {
+				CFTypeRef pRef = getProp((__bridge WiFiNetworkRef)obj, CFSTR("PHYMode"));
+				if (!pRef) pRef = getProp((__bridge WiFiNetworkRef)obj, CFSTR("PhyMode"));
+				if (pRef && CFGetTypeID(pRef) == CFNumberGetTypeID()) {
+					CFNumberGetValue((CFNumberRef)pRef, kCFNumberNSIntegerType, &mode);
+				}
+				break;
+			}
+		}
+	} @catch (NSException *e) {
+	}
+	return mode;
+}
+
+static NSString* WENGenerationCompute(WFNetworkScanRecord *net)
+{
+	@try {
+		if (!net) return nil;
+		BOOL ht = NO, vht = NO, he = NO;
+
+		id ie = nil;
+		@try {
+			if ([net respondsToSelector:@selector(ieData)]) {
+				ie = [net performSelector:@selector(ieData)];
+			}
+		} @catch (NSException *e) {
+		}
+		if (![ie isKindOfClass:[NSData class]]) {
+			@try {
+				ie = [net valueForKey:@"ieData"];
+			} @catch (NSException *e) {
+			}
+		}
+		if (![ie isKindOfClass:[NSData class]]) {
+			@try {
+				id attr = [net attributes];
+				if ([attr isKindOfClass:[NSDictionary class]]) {
+					ie = attr[@"ieData"] ?: attr[@"IE"] ?: attr[@"ie"];
+					if (![ie isKindOfClass:[NSData class]]) {
+						ie = attr[@"rawScanResult"];
+					}
+				}
+			} @catch (NSException *e) {
+			}
+		}
+		if ([ie isKindOfClass:[NSData class]]) {
+			WENScanIEs((NSData *)ie, &ht, &vht, &he);
+		}
+
+		if (!he && !vht && !ht) {
+			// 拿不到 IE 时再看 PHYMode 能力位（只有真是位掩码才会命中，纯枚举不会误判）
+			id pm = nil;
+			@try {
+				pm = [net valueForKey:@"phyMode"];
+			} @catch (NSException *e) {
+			}
+			if ([pm isKindOfClass:[NSString class]]) {
+				NSString *s = [(NSString *)pm lowercaseString];
+				if ([s containsString:@"ax"] || [s containsString:@"wifi6"]) he = YES;
+				else if ([s containsString:@"ac"] || [s containsString:@"wifi5"]) vht = YES;
+				else if ([s containsString:@"n"]) ht = YES;
+			} else if ([pm isKindOfClass:[NSNumber class]]) {
+				NSInteger m = [pm integerValue];
+				if (m & 32) he = YES;
+				else if (m & 16) vht = YES;
+				else if (m & 8) ht = YES;
+			}
+
+			if (!he && !vht && !ht) {
+				NSString *bssid = nil;
+				@try {
+					bssid = net.bssid;
+				} @catch (NSException *e) {
+				}
+				NSInteger m2 = WENPhyModeFromSavedNetwork(bssid);
+				if (m2 >= 0) {
+					if (m2 & 32) he = YES;
+					else if (m2 & 16) vht = YES;
+					else if (m2 & 8) ht = YES;
+				}
+			}
+		}
+
+		if (he) {
+			// 6GHz 上的 HE 就是 WiFi 6E
+			NSNumber *ch = nil;
+			@try {
+				ch = [net channel];
+			} @catch (NSException *e) {
+			}
+			if ([ch isKindOfClass:[NSNumber class]] && [ch integerValue] > 177) return @"WiFi6E";
+			return @"WiFi6";
+		}
+		if (vht) return @"WiFi5";
+		if (ht) return @"WiFi4";
+	} @catch (NSException *e) {
+	}
+	return nil;
+}
+
+// 结果按扫描记录对象缓存一次（layoutSubviews 每帧都会调，IE 解析不必重复做）；
+// 协议能力不会变，缓存安全。查不到记录 NSNull，避免每帧反复去翻已保存网络。
+static NSString* WENGenerationString(WFNetworkScanRecord *net)
+{
+	if (!net) return nil;
+	static void *kGenCacheKey = &kGenCacheKey;
+	id cached = nil;
+	@try {
+		cached = objc_getAssociatedObject(net, kGenCacheKey);
+	} @catch (NSException *e) {
+	}
+	if (cached) {
+		return (cached == [NSNull null]) ? nil : (NSString *)cached;
+	}
+	NSString *result = WENGenerationCompute(net);
+	@try {
+		objc_setAssociatedObject(net, kGenCacheKey, result ?: [NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	} @catch (NSException *e) {
+	}
+	return result;
+}
+
 // 拼一行详情：-95dBm·Ch2·WPA2·74:7D:24:C0:01:2B（BSSID 受开关控制）
 // 全部用无空格分隔符，是因为副标题可用宽度只有 210~240pt；
 // 带空格时「-95 dBm · Ch 2 · WPA/Mix · BSSID」会超出并被折成两行。
@@ -502,41 +690,87 @@ static WFNetworkScanRecord* networkForName(NSString* name)
 				}
 			}
 
-			// 频段标签（2.4G / 5G / 6G）贴在信号图标正下方。
-			// 坐标是从图标「真实 frame」换算到 contentView 系得到的，不是 iOS11 那套
-			// 硬编码偏移——所以不会再压到原生图标上；下面放不开就自动翻到图标上方。
-			// 全表只有这一处显示频段，副标题里不再重复。
+			// 图标区两行小字：上方协议代际（WiFi4/5/6/6E），下方频段（2.4G/5G/6G）。
+			// 坐标都是从图标「真实 frame」换算到 contentView 系得到的，不是 iOS11 那套
+			// 硬编码偏移——所以不会压到原生图标上；上下都做边界夹紧，翻不出去也绝不重叠。
+			// 全表只在这两处显示，副标题里不重复。
 			UIImageView *bar = (UIImageView *)WENIVarValue(self, @[@"_signalImageView", @"_barsImageView", @"_signalView", @"_wifiImageView"]);
 			NSString *bandText = WENBandString(self.network);
+			NSString *genText = WENGenerationString(self.network);
 			UILabel *band = (UILabel *)[self.contentView viewWithTag:4460];
-			if (bar && bar.superview && bandText.length) {
-				if (!band) {
-					band = [[UILabel alloc] init];
-					band.tag = 4460;
-					band.backgroundColor = [UIColor clearColor];
-					band.textAlignment = NSTextAlignmentCenter;
-					band.numberOfLines = 1;
-					band.font = [UIFont boldSystemFontOfSize:7.5];
-					band.adjustsFontSizeToFitWidth = YES;
-					band.minimumScaleFactor = 0.8;
-					[self.contentView addSubview:band];
-				}
+			UILabel *gen = (UILabel *)[self.contentView viewWithTag:4461];
+			if (bar && bar.superview && (bandText.length || genText.length)) {
 				CGRect iconRect = [bar convertRect:bar.bounds toView:self.contentView];
 				CGFloat bh = 8.0, gap = 1.5;
-				CGFloat by = CGRectGetMaxY(iconRect) + gap;
 				CGFloat limit = CGRectGetHeight(self.contentView.bounds) - 1.0;
-				if (by + bh > limit) by = MAX(CGRectGetMinY(iconRect) - bh - gap, 0);
-				CGFloat bw = MAX(CGRectGetWidth(iconRect) + 10.0, 26.0);
-				band.frame = CGRectMake(CGRectGetMidX(iconRect) - bw / 2.0, by, bw, bh);
-				band.text = bandText;
-				band.textColor = [bandText isEqualToString:@"5G"] ? [UIColor systemBlueColor] : [UIColor secondaryLabelColor];
-				band.hidden = NO;
-			} else if (band) {
-				band.hidden = YES;
+
+				if (bandText.length) {
+					if (!band) {
+						band = [[UILabel alloc] init];
+						band.tag = 4460;
+						band.backgroundColor = [UIColor clearColor];
+						band.textAlignment = NSTextAlignmentCenter;
+						band.numberOfLines = 1;
+						band.font = [UIFont boldSystemFontOfSize:7.5];
+						band.adjustsFontSizeToFitWidth = YES;
+						band.minimumScaleFactor = 0.8;
+						[self.contentView addSubview:band];
+					}
+					CGFloat bw = MAX(CGRectGetWidth(iconRect) + 10.0, 26.0);
+					CGFloat by = CGRectGetMaxY(iconRect) + gap;
+					if (by + bh > limit) by = MAX(limit - bh, 0);	// 夹回 cell 内，不再往上翻（上方留给协议标签）
+					if (by < CGRectGetMaxY(iconRect)) by = CGRectGetMaxY(iconRect);
+					band.frame = CGRectMake(CGRectGetMidX(iconRect) - bw / 2.0, by, bw, bh);
+					band.text = bandText;
+					band.textColor = [bandText isEqualToString:@"5G"] ? [UIColor systemBlueColor] : [UIColor secondaryLabelColor];
+					band.hidden = NO;
+				} else if (band) {
+					band.hidden = YES;
+				}
+
+				if (genText.length) {
+					if (!gen) {
+						gen = [[UILabel alloc] init];
+						gen.tag = 4461;
+						gen.backgroundColor = [UIColor clearColor];
+						gen.textAlignment = NSTextAlignmentCenter;
+						gen.numberOfLines = 1;
+						gen.font = [UIFont boldSystemFontOfSize:7.5];
+						gen.adjustsFontSizeToFitWidth = YES;
+						gen.minimumScaleFactor = 0.7;
+						[self.contentView addSubview:gen];
+					}
+					CGFloat gw = MAX(CGRectGetWidth(iconRect) + 12.0, 30.0);
+					CGFloat gy = CGRectGetMinY(iconRect) - gap - bh;
+					BOOL fits = YES;
+					if (gy < 0) {
+						// 上方空间不够：顺延到频段标签下面，绝不压住原生图标
+						CGFloat top = (band && !band.hidden) ? CGRectGetMaxY(band.frame) : CGRectGetMaxY(iconRect);
+						gy = top + gap;
+						if (gy + bh > limit) fits = NO;
+					}
+					gen.frame = CGRectMake(CGRectGetMidX(iconRect) - gw / 2.0, gy, gw, bh);
+					gen.text = genText;
+					if ([genText hasPrefix:@"WiFi6"]) {
+						gen.textColor = [UIColor systemGreenColor];
+					} else if ([genText isEqualToString:@"WiFi5"]) {
+						gen.textColor = [UIColor systemTealColor];
+					} else {
+						gen.textColor = [UIColor secondaryLabelColor];
+					}
+					gen.hidden = !fits;
+				} else if (gen) {
+					gen.hidden = YES;
+				}
+			} else {
+				if (band) band.hidden = YES;
+				if (gen) gen.hidden = YES;
 			}
 		} else {
 			UILabel *band = (UILabel *)[self.contentView viewWithTag:4460];
 			if (band) band.hidden = YES;
+			UILabel *gen = (UILabel *)[self.contentView viewWithTag:4461];
+			if (gen) gen.hidden = YES;
 		}
 	} @catch (NSException* ex) {
 	}
