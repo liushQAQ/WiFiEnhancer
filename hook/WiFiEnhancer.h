@@ -91,6 +91,10 @@ extern "C" CFStringRef WiFiNetworkGetSSID(WiFiNetworkRef network);
 -(void)refresh;
 -(void)setScanning:(BOOL)arg1 ;
 -(void)powerStateDidChange:(BOOL)arg1 ;
+// %new 方法：声明在头里，viewWillAppear / viewDidAppear 里调用才过编译
+- (void)wifienhancer_installQRButton;
+- (void)wifienhancer_showQRCode:(id)sender;
+- (void)refreshScan:(UIRefreshControl *)refresh;
 @end
 
 @interface WFNetworkListController : UITableViewController

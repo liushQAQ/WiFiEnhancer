@@ -1,5 +1,53 @@
 #import "WiFiEnhancerQR.h"
 #import <CoreImage/CoreImage.h>
+#import <dlfcn.h>
+
+// ---- 当前已连接 WiFi 的读取：dlsym + 判空，Preferences / SpringBoard 通用 ----
+// 不走 hook/WiFiEnhancer.xm 里那套「直接链 MobileWiFi」的 C 函数——那套在没
+// entitlement 的 Preferences 进程里，manager 为 NULL 时继续解引用会崩，
+// 已知网络页闪退就是这么来的。这里每一步都判空，拿不到就老老实实返回 nil。
+typedef void *WENManagerRef;
+typedef void *WENDeviceRef;
+typedef void *WENNetworkRef;
+typedef WENManagerRef (*WENCreateFn)(CFAllocatorRef, uint32_t);
+typedef WENDeviceRef (*WENGetDeviceFn)(WENManagerRef);
+typedef WENNetworkRef (*WENCurrentNetworkFn)(WENDeviceRef);
+typedef CFStringRef (*WENSSIDFn)(WENNetworkRef);
+typedef CFStringRef (*WENPasswordFn)(WENNetworkRef);
+typedef CFTypeRef (*WENGetPropertyFn)(WENNetworkRef, CFStringRef);
+
+static NSString *WENCurrentSSID(void)
+{
+	// 系统 WiFi 页正在显示的当前网络名：UIApplication 的 SBWiFiManager 只读接口，
+	// 不需要 wlan entitlement，Preferences 里也拿得到。作为第一优先。
+	@try {
+		id wifiManager = [NSClassFromString(@"SBWiFiManager") performSelector:@selector(sharedInstance)];
+		if (wifiManager && [wifiManager respondsToSelector:@selector(currentNetworkName)]) {
+			NSString *name = [wifiManager performSelector:@selector(currentNetworkName)];
+			if ([name isKindOfClass:[NSString class]] && name.length) return name;
+		}
+	} @catch (NSException *e) {
+	}
+	return nil;
+}
+
+static NSInteger WENSecurityModeForNetwork(WENNetworkRef network, WENGetPropertyFn getProp)
+{
+	@try {
+		if (!network || !getProp) return 4;	// 默认按 WPA 处理（扫码串写 WPA 最通用）
+		CFTypeRef wep = getProp(network, CFSTR("WEP"));
+		BOOL isWEP = wep && CFGetTypeID(wep) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)wep);
+		if (isWEP) return 1;				// kCWSecurityWEP
+		CFTypeRef sec = getProp(network, CFSTR("SecurityMode"));
+		if (sec && CFGetTypeID(sec) == CFNumberGetTypeID()) {
+			int m = 0;
+			CFNumberGetValue((CFNumberRef)sec, kCFNumberIntType, &m);
+			if (m > 0) return m;
+		}
+	} @catch (NSException *e) {
+	}
+	return 4;
+}
 
 // 扫码串规范（iOS 相机、微信扫一扫、安卓相机都认这套）：
 //   WIFI:T:WPA;S:<SSID>;P:<密码>;H:false;;
@@ -170,6 +218,55 @@ static NSString *WENQREscape(NSString *s)
 @end
 
 @implementation WiFiEnhancerQR
+
++ (NSDictionary *)wifienhancer_currentWiFiInfo
+{
+	NSString *ssid = WENCurrentSSID();
+	if (!ssid.length) return nil;
+
+	// 密码必须走 MobileWiFi（只有它读得到已保存网络密码），全程判空：
+	void *handle = dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi", RTLD_NOW);
+	if (!handle) {
+		return @{ @"ssid": ssid, @"password": @"", @"security": @(4) };
+	}
+	@try {
+		WENCreateFn create = (WENCreateFn)dlsym(handle, "WiFiManagerClientCreate");
+		WENGetDeviceFn getDevice = (WENGetDeviceFn)dlsym(handle, "WiFiManagerClientGetDevice");
+		WENCurrentNetworkFn current = (WENCurrentNetworkFn)dlsym(handle, "WiFiDeviceClientCopyCurrentNetwork");
+		if (!current) current = (WENCurrentNetworkFn)dlsym(handle, "WiFiDeviceClientGetCurrentNetwork");
+		WENSSIDFn getSSID = (WENSSIDFn)dlsym(handle, "WiFiNetworkGetSSID");
+		WENPasswordFn copyPass = (WENPasswordFn)dlsym(handle, "WiFiNetworkCopyPassword");
+		WENGetPropertyFn getProp = (WENGetPropertyFn)dlsym(handle, "WiFiNetworkGetProperty");
+
+		WENManagerRef manager = create ? create(NULL, 0) : NULL;
+		if (!manager) {
+			return @{ @"ssid": ssid, @"password": @"", @"security": @(4) };
+		}
+		WENDeviceRef device = getDevice ? getDevice(manager) : NULL;
+		WENNetworkRef network = (device && current) ? current(device) : NULL;
+		NSString *pass = @"";
+		NSInteger security = 4;
+		if (network) {
+			security = WENSecurityModeForNetwork(network, getProp);
+			// 校验 MobileWiFi 报的当前网络名与 UI 一致，不一致就不拿它的密码（防止连错网络）
+			CFStringRef mwSSID = getSSID ? getSSID(network) : NULL;
+			if (mwSSID && CFGetTypeID(mwSSID) == CFStringGetTypeID()) {
+				NSString *mwName = (__bridge NSString *)mwSSID;
+				if ([mwName isEqualToString:ssid] && copyPass) {
+					CFStringRef p = copyPass(network);
+					if (p && CFGetTypeID(p) == CFStringGetTypeID() && CFStringGetLength(p) > 0) {
+						pass = (__bridge NSString *)p;
+					}
+					// CopyPassword 是 Get 系还是 Copy 系不明确，不能贸然 CFRelease——
+					// 判断网络页老代码就是没判空 + 乱释放才闪退的。宁可泄漏一个字符串，绝不崩。
+				}
+			}
+		}
+		return @{ @"ssid": ssid, @"password": pass, @"security": @(security) };
+	} @catch (NSException *e) {
+		return @{ @"ssid": ssid, @"password": @"", @"security": @(4) };
+	}
+}
 
 + (NSString *)wifienhancer_payloadForSSID:(NSString *)ssid
 								 password:(NSString *)password

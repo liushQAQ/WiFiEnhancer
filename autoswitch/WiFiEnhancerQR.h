@@ -7,6 +7,11 @@
 // tweak 与面板共用这一份实现，避免两边各写一套。
 @interface WiFiEnhancerQR : NSObject
 
+// 读「当前已连接 WiFi」的 ssid / password / securityMode。
+// 全程 dlsym + 判空：Preferences 与 SpringBoard 两个进程都能安全调用，拿不到就返回 nil。
+// 返回 @{ @"ssid":NSString, @"password":NSString(可空), @"security":NSNumber }
++ (NSDictionary *)wifienhancer_currentWiFiInfo;
+
 // 拼扫码串：securityMode 用 kCWSecurity* 枚举（与 hook 里同一套值）
 + (NSString *)wifienhancer_payloadForSSID:(NSString *)ssid
                                  password:(NSString *)password

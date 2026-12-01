@@ -32,13 +32,21 @@ static CFArrayRef networksListArr()
 {
 	static time_t lastTime;
 	static CFArrayRef networks;
-	if(networks && (([[NSDate date] timeIntervalSince1970]-lastTime) > 5) ) { // 5secs refetch timeout
-		CFRelease(networks);
+	@try {
+		if(networks && (([[NSDate date] timeIntervalSince1970]-lastTime) > 5) ) { // 5secs refetch timeout
+			CFRelease(networks);
+			networks = nil;
+		}
+		if(!networks) {
+			// 关键判空：Preferences 进程没 wifi.manager-access 时 create 返回 NULL，
+			// 拿 NULL 去 CopyNetworks 会 EXC_BAD_ACCESS（@try 抓不住）——已知网络页闪退根因。
+			WiFiManagerRef manager = wifiManager();
+			if(!manager) return NULL;
+			lastTime = [[NSDate date] timeIntervalSince1970];
+			networks = WiFiManagerClientCopyNetworks(manager);
+		}
+	} @catch(NSException* ex) {
 		networks = nil;
-	}
-	if(!networks) {
-		lastTime = [[NSDate date] timeIntervalSince1970];
-		networks = WiFiManagerClientCopyNetworks(wifiManager());
 	}
 	return networks;
 }
@@ -52,9 +60,11 @@ static NSString* getPassForNetworkName(NSString* networkName)
 				for(id networkNow in (__bridge NSArray*)networks) {
 					if(CFStringRef name = WiFiNetworkGetSSID((__bridge WiFiNetworkRef)networkNow)) {
 						if([(__bridge NSString*)name isEqualToString:networkName]) {
-							if(CFStringRef pass = WiFiNetworkCopyPassword((__bridge WiFiNetworkRef)networkNow)) {
-								passwordRet = [NSString stringWithFormat:@"%@", pass];
-								CFRelease(pass);
+							CFStringRef pass = WiFiNetworkCopyPassword((__bridge WiFiNetworkRef)networkNow);
+							if(pass && CFGetTypeID(pass) == CFStringGetTypeID()) {
+								// 用 ARC 桥接接管所有权，不手动 CFRelease——
+								// CopyPassword 在部分 iOS 是 Get 系（+0），手动释放会崩。
+								passwordRet = CFBridgingRelease(CFRetain(pass));
 							}
 							break;
 						}
@@ -72,9 +82,12 @@ static NSString* getPassForNetworkAtIndex(int Index)
 	NSString* passwordRet = nil;
 	@try {
 		if(CFArrayRef networks = networksListArr()) {
-			if(CFStringRef pass = WiFiNetworkCopyPassword((__bridge WiFiNetworkRef)((__bridge NSArray*)networks)[Index])) {
-				passwordRet = [NSString stringWithFormat:@"%@", pass];
-				CFRelease(pass);
+			NSArray *list = (__bridge NSArray *)networks;
+			if(Index >= 0 && Index < (int)list.count) {
+				CFStringRef pass = WiFiNetworkCopyPassword((__bridge WiFiNetworkRef)list[Index]);
+				if(pass && CFGetTypeID(pass) == CFStringGetTypeID()) {
+					passwordRet = CFBridgingRelease(CFRetain(pass));
+				}
 			}
 		}
 	} @catch(NSException* ex) {
@@ -878,44 +891,59 @@ static WFNetworkListController* currDelegate;
 			[tableV addSubview:refreshControl];
 		}
 
-		// 二维码分享：右上角一个扫码图标，点开就是「当前已连接 WiFi」的扫码串。
-		// 只在 WiFi 页装一次（tag 4462 认领），不覆盖系统原有的「编辑」按钮。
-		@try {
-			NSMutableArray *items = [NSMutableArray array];
-			BOOL found = NO;
-			for (UIBarButtonItem *it in (self.navigationItem.rightBarButtonItems ?: @[])) {
-				if (it.tag == 4462) found = YES;
-				[items addObject:it];
-			}
-			if (!found) {
-				UIBarButtonItem *qr =
-					[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"qrcode"]
-													 style:UIBarButtonItemStylePlain
-													target:self
-													action:@selector(wifienhancer_showQRCode:)];
-				qr.tag = 4462;
-				[items insertObject:qr atIndex:0];
-				self.navigationItem.rightBarButtonItems = items;
-			}
-		} @catch(NSException* ex) {
+		// 二维码分享按钮：viewWillAppear / viewDidAppear 各装一次。
+		// iOS 16 会在后一个时机重建导航栏，只装一次会被冲掉——这就是「找不到」的原因。
+		[self wifienhancer_installQRButton];
+}
+- (void)viewDidAppear:(BOOL)arg1
+{
+	%orig;
+	[self wifienhancer_installQRButton];
+}
+%new
+- (void)wifienhancer_installQRButton
+{
+	@try {
+		// 用 title 而不是纯 SF Symbol 图标：图标太小，老总反馈「没找到」。
+		// tag 4462 认领，不覆盖系统原有的「编辑」按钮。
+		BOOL found = NO;
+		for (UIBarButtonItem *it in (self.navigationItem.rightBarButtonItems ?: @[])) {
+			if (it.tag == 4462) found = YES;
 		}
+		if (!found) {
+			UIBarButtonItem *qr =
+				[[UIBarButtonItem alloc] initWithTitle:@"二维码"
+												style:UIBarButtonItemStylePlain
+											   target:self
+											   action:@selector(wifienhancer_showQRCode:)];
+			qr.tag = 4462;
+			NSMutableArray *items = [NSMutableArray arrayWithArray:(self.navigationItem.rightBarButtonItems ?: @[])];
+			[items insertObject:qr atIndex:0];
+			self.navigationItem.rightBarButtonItems = items;
+		}
+	} @catch(NSException* ex) {
+	}
 }
 %new
 - (void)wifienhancer_showQRCode:(id)sender
 {
 	@try {
-		WFNetworkScanRecord *cur = nil;
-		@try {
-			cur = [self currentNetwork];
-		} @catch(NSException* ex) {
+		// 走 WiFiEnhancerQR 的安全读取（dlsym + 全程判空），不再用
+		// hook 里那套直接链 MobileWiFi 的 getPassForNetworkName——
+		// 那套在没 entitlement 的进程里会崩，已知网络页闪退就是它引起的。
+		NSDictionary *info = [WiFiEnhancerQR wifienhancer_currentWiFiInfo];
+		NSString *ssid = info[@"ssid"];
+		NSString *pass = info[@"password"];
+		NSInteger mode = [info[@"security"] integerValue];
+		if (!ssid.length) {
+			// 退路：从 WiFi 页当前网络对象直接取名字（不取密码）
+			@try {
+				WFNetworkScanRecord *cur = [self currentNetwork];
+				ssid = cur.ssid;
+				mode = (NSInteger)[cur securityMode];
+			} @catch(NSException* ex) {
+			}
 		}
-		NSString *ssid = cur.ssid;
-		NSInteger mode = 0;
-		@try {
-			mode = (NSInteger)[cur securityMode];
-		} @catch(NSException* ex) {
-		}
-		NSString *pass = ssid.length ? getPassForNetworkName(ssid) : nil;
 		[WiFiEnhancerQR wifienhancer_presentForSSID:ssid
 										  password:pass
 									  securityMode:mode
@@ -981,26 +1009,27 @@ static WFNetworkListController* currDelegate;
 {
 	UITableViewCell* cell = %orig;
 	@try {
-		if(UIView* rem = [cell.contentView viewWithTag:6532]) {
-			[rem removeFromSuperview];
+		// 先清掉本插件以前加过的标签。用遍历而不是 viewWithTag：
+		// 老代码把约束加在 cell 上、label 却在 contentView 里，iOS 16 在
+		// layout 阶段解约束时抛异常（@try 抓不住）→ 已知网络页一点就闪退。
+		// 现在只保留纯 frame + autoresizing，不碰任何 AutoLayout 约束。
+		for (UIView *sub in [cell.contentView.subviews copy]) {
+			if (sub.tag == 6532) [sub removeFromSuperview];
 		}
-		UILabel *countLabel= [[UILabel alloc] init];
+		UILabel *countLabel = [[UILabel alloc] init];
 		countLabel.tag = 6532;
 		countLabel.backgroundColor = [UIColor clearColor];
-		[countLabel setFrame:CGRectMake(0 ,0, 180,20)];
-		countLabel.numberOfLines = 0;
+		countLabel.numberOfLines = 1;
 		countLabel.font = [UIFont systemFontOfSize:11];
 		countLabel.textColor = [UIColor grayColor];
 		countLabel.textAlignment = NSTextAlignmentRight;
+		countLabel.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
+			UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+		CGFloat cw = CGRectGetWidth(cell.contentView.bounds);
+		CGFloat ch = CGRectGetHeight(cell.contentView.bounds);
+		countLabel.frame = CGRectMake(cw - 200.0, 0, 180.0, ch);
 		[cell.contentView addSubview:countLabel];
-		
-		[countLabel setTranslatesAutoresizingMaskIntoConstraints:NO];
-		
-		NSDictionary *viewDict = NSDictionaryOfVariableBindings(countLabel);
-		[cell addConstraints:[NSLayoutConstraint constraintsWithVisualFormat:@"V:|-0-[countLabel]-0-|" options:NSLayoutFormatDirectionLeftToRight metrics:nil views:viewDict]];
-		[cell addConstraints:[NSLayoutConstraint constraintsWithVisualFormat:@"H:[countLabel]-20-|" options:NSLayoutFormatDirectionLeftToRight metrics:nil views:viewDict]];
-		[countLabel addConstraint:[NSLayoutConstraint constraintWithItem:countLabel attribute:NSLayoutAttributeWidth relatedBy:NSLayoutRelationEqual toItem:countLabel attribute:NSLayoutAttributeHeight multiplier:1.0 constant:0.0]];
-		countLabel.text = getPassForNetworkName(cell.textLabel.text)?:@"";
+		countLabel.text = getPassForNetworkName(cell.textLabel.text) ?: @"";
 	} @catch(NSException* ex) {
 	}
 	

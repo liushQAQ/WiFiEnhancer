@@ -8,6 +8,7 @@
 #import "WiFiEnhancerConfig.h"
 #import "WiFiEnhancerLog.h"
 #import "WiFiEnhancerCrashCollector.h"
+#import "WiFiEnhancerQR.h"
 
 #define NSLog(...)
 
@@ -76,7 +77,14 @@
 		[specifiers addObject:[self gw_switchNamed:@"启用 WiFi增强" key:@"Enabled"]];
 
 		spec = [PSSpecifier emptyGroupSpecifier];
-		[spec setProperty:@"打开后回到 WiFi 列表即可看到信号值 / 信道 / 加密方式" forKey:@"footerText"];
+		[spec setProperty:@"打开后回到 WiFi 列表即可看到信号值 / 频段 / WiFi4-6 / 信道 / 加密方式" forKey:@"footerText"];
+		[specifiers addObject:spec];
+
+		// 二维码分享入口（显眼）：老总反馈 WiFi 页右上角图标没找到，
+		// 这里再放一个明确的按钮，点开就是当前已连接 WiFi 的扫码串。
+		[self wifienhancer_addButton:@"分享当前 WiFi 二维码" action:@selector(wifienhancer_shareQR:) to:specifiers];
+		spec = [PSSpecifier emptyGroupSpecifier];
+		[spec setProperty:@"对方用相机扫一下即可连上；也可在「设置 → 无线局域网」页点右上角「二维码」。密码读不到时会明确提示，不会生成扫不动的空码。" forKey:@"footerText"];
 		[specifiers addObject:spec];
 
 		[specifiers addObject:[self gw_switchNamed:@"解除信号强度限制" key:@"removeRSSILimit"]];
@@ -162,7 +170,7 @@
 		[self wifienhancer_addButton:@"项目主页（GitHub）" action:@selector(wifienhancer_openProjectPage:) to:specifiers];
 
 		spec = [PSSpecifier emptyGroupSpecifier];
-		[spec setProperty:@"WiFi增强 2.3.0 · 基于 julioverne 开源项目 · iOS 16 rootless 适配：liush" forKey:@"footerText"];
+		[spec setProperty:@"WiFi增强 2.4.0 · 基于 julioverne 开源项目 · iOS 16 rootless 适配：liush" forKey:@"footerText"];
 		[specifiers addObject:spec];
 
 		_specifiers = [specifiers copy];
@@ -218,6 +226,18 @@
 															preferredStyle:UIAlertControllerStyleAlert];
 	[alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
 	[self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)wifienhancer_shareQR:(id)sender
+{
+	NSDictionary *info = [WiFiEnhancerQR wifienhancer_currentWiFiInfo];
+	NSString *ssid = info[@"ssid"];
+	NSString *pass = info[@"password"] ?: @"";
+	NSInteger mode = [info[@"security"] integerValue];
+	[WiFiEnhancerQR wifienhancer_presentForSSID:ssid
+									  password:pass
+								  securityMode:mode
+										  host:self];
 }
 
 - (void)wifienhancer_selfCheck:(id)sender
