@@ -19,80 +19,42 @@ static BOOL removeRSSILimit;
 static BOOL showMacAddress;
 
 
-static WiFiManagerRef wifiManager()
+// v2.5.0：已知网络页密码只读 helper dump 的缓存文件。
+// 根因：Preferences 进程没有 wifi.manager-access，WiFiManagerClientCreate /
+// WiFiNetworkCopyPassword 在 XPC 握手期 SIGBUS（信号级，@try 抓不住）——
+// 这就是「点已知网络闪退」的真正原因，判空/ARC 桥接都救不了。
+// 现在 Preferences 侧彻底不碰 MobileWiFi 密码 API，只读磁盘缓存，永不崩。
+static NSDictionary* knownPasswordsCache()
 {
-	static WiFiManagerRef manager;
-	if(!manager) {
-		manager = WiFiManagerClientCreate(kCFAllocatorDefault, 0);
+	static NSDictionary *cache = nil;
+	static time_t lastLoad = 0;
+	time_t now = [[NSDate date] timeIntervalSince1970];
+	if (!cache || (now - lastLoad) > 3) {
+		NSString *path = @"/var/mobile/Library/Caches/com.liush.wifienhancer/known_passwords.plist";
+		NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
+		cache = d ?: @{};
+		lastLoad = now;
 	}
-	return manager;
-}
-
-static CFArrayRef networksListArr()
-{
-	static time_t lastTime;
-	static CFArrayRef networks;
-	@try {
-		if(networks && (([[NSDate date] timeIntervalSince1970]-lastTime) > 5) ) { // 5secs refetch timeout
-			CFRelease(networks);
-			networks = nil;
-		}
-		if(!networks) {
-			// 关键判空：Preferences 进程没 wifi.manager-access 时 create 返回 NULL，
-			// 拿 NULL 去 CopyNetworks 会 EXC_BAD_ACCESS（@try 抓不住）——已知网络页闪退根因。
-			WiFiManagerRef manager = wifiManager();
-			if(!manager) return NULL;
-			lastTime = [[NSDate date] timeIntervalSince1970];
-			networks = WiFiManagerClientCopyNetworks(manager);
-		}
-	} @catch(NSException* ex) {
-		networks = nil;
-	}
-	return networks;
+	return cache;
 }
 
 static NSString* getPassForNetworkName(NSString* networkName)
 {
-	NSString* passwordRet = nil;
+	if (!networkName.length) return nil;
 	@try {
-		if(networkName) {
-			if(CFArrayRef networks = networksListArr()) {
-				for(id networkNow in (__bridge NSArray*)networks) {
-					if(CFStringRef name = WiFiNetworkGetSSID((__bridge WiFiNetworkRef)networkNow)) {
-						if([(__bridge NSString*)name isEqualToString:networkName]) {
-							CFStringRef pass = WiFiNetworkCopyPassword((__bridge WiFiNetworkRef)networkNow);
-							if(pass && CFGetTypeID(pass) == CFStringGetTypeID()) {
-								// 用 ARC 桥接接管所有权，不手动 CFRelease——
-								// CopyPassword 在部分 iOS 是 Get 系（+0），手动释放会崩。
-								passwordRet = CFBridgingRelease(CFRetain(pass));
-							}
-							break;
-						}
-					}					
-				}
-			}
-		}
+		NSString *pass = knownPasswordsCache()[networkName];
+		return [pass isKindOfClass:[NSString class]] ? pass : nil;
 	} @catch(NSException* ex) {
+		return nil;
 	}
-	return passwordRet;
 }
 
 static NSString* getPassForNetworkAtIndex(int Index)
 {
-	NSString* passwordRet = nil;
-	@try {
-		if(CFArrayRef networks = networksListArr()) {
-			NSArray *list = (__bridge NSArray *)networks;
-			if(Index >= 0 && Index < (int)list.count) {
-				CFStringRef pass = WiFiNetworkCopyPassword((__bridge WiFiNetworkRef)list[Index]);
-				if(pass && CFGetTypeID(pass) == CFStringGetTypeID()) {
-					passwordRet = CFBridgingRelease(CFRetain(pass));
-				}
-			}
-		}
-	} @catch(NSException* ex) {
-	}
-	return passwordRet;
+	// 已存网络列表顺序在缓存里没保留，按 index 取不稳定；已知网络页新版
+	// 走 getPassForNetworkName(cell.textLabel.text)，这里仅旧类兜底返回空，
+	// 绝不调 MobileWiFi（会 SIGBUS 闪退）。
+	return nil;
 }
 
 static NSString* stringForSecurityMode(int securityMode)
@@ -241,34 +203,13 @@ static void WENScanIEs(NSData *data, BOOL *ht, BOOL *vht, BOOL *he)
 // dlsym 动态取符号——符号不存在也不会让链接失败（老 SDK 头里没这个声明）。
 static NSInteger WENPhyModeFromSavedNetwork(NSString *bssid)
 {
-	if (!bssid.length) return -1;
-	static CFTypeRef (*getProp)(WiFiNetworkRef, CFStringRef) = NULL;
-	static BOOL resolved = NO;
-	if (!resolved) {
-		resolved = YES;
-		getProp = (CFTypeRef (*)(WiFiNetworkRef, CFStringRef))dlsym(RTLD_DEFAULT, "WiFiNetworkGetProperty");
-	}
-	if (!getProp) return -1;
-	NSInteger mode = -1;
-	@try {
-		CFArrayRef nets = networksListArr();
-		if (!nets) return -1;
-		for (id obj in (__bridge NSArray *)nets) {
-			CFTypeRef bRef = getProp((__bridge WiFiNetworkRef)obj, CFSTR("BSSID"));
-			if (!bRef) continue;						// Get 语义返回 +0，不释放
-			NSString *sb = [NSString stringWithString:(__bridge NSString *)bRef];
-			if (![sb caseInsensitiveCompare:bssid]) {
-				CFTypeRef pRef = getProp((__bridge WiFiNetworkRef)obj, CFSTR("PHYMode"));
-				if (!pRef) pRef = getProp((__bridge WiFiNetworkRef)obj, CFSTR("PhyMode"));
-				if (pRef && CFGetTypeID(pRef) == CFNumberGetTypeID()) {
-					CFNumberGetValue((CFNumberRef)pRef, kCFNumberNSIntegerType, &mode);
-				}
-				break;
-			}
-		}
-	} @catch (NSException *e) {
-	}
-	return mode;
+	// v2.5.0：停用这条兜底。它要调 networksListArr() → WiFiManagerClientCreate /
+	// CopyNetworks，而本 hook 注入的 Preferences 进程没有 wifi.manager-access，
+	// XPC 握手期 SIGBUS（信号级 @try 抓不住）——已知网络页闪退的元凶之一。
+	// 协议代际主路径是 IE 能力位解析（HT/VHT/HE），已覆盖绝大多数网络；
+	// 这条「按 BSSID 读已存网络 PHYMode」的兜底拿不到就不标，绝不为此冒崩溃风险。
+	(void)bssid;
+	return -1;
 }
 
 // 探测失败时的一次性诊断：把「类名 / 候选属性有没有、是什么类型 / attributes 的 key 列表 /

@@ -16,10 +16,28 @@ typedef CFStringRef (*WENSSIDFn)(WENNetworkRef);
 typedef CFStringRef (*WENPasswordFn)(WENNetworkRef);
 typedef CFTypeRef (*WENGetPropertyFn)(WENNetworkRef, CFStringRef);
 
+// v2.5.0：当前网络名优先读引擎快照。SBWiFiManager 在 Preferences 进程里
+// 拿不到 currentNetworkName（老总实测点了二维码提示「未连接」），而快照是
+// SpringBoard 侧引擎每几秒写一次的 real 数据，只读 plist 最可靠、也不崩。
 static NSString *WENCurrentSSID(void)
 {
-	// 系统 WiFi 页正在显示的当前网络名：UIApplication 的 SBWiFiManager 只读接口，
-	// 不需要 wlan entitlement，Preferences 里也拿得到。作为第一优先。
+	@try {
+		NSString *snapPath = @"/var/mobile/Library/Caches/com.liush.wifienhancer/snapshot.json";
+		NSData *data = [NSData dataWithContentsOfFile:snapPath];
+		if (data.length) {
+			NSError *err = nil;
+			id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
+			if ([json isKindOfClass:[NSDictionary class]]) {
+				NSDictionary *cur = json[@"current"];
+				if ([cur isKindOfClass:[NSDictionary class]]) {
+					NSString *ssid = cur[@"ssid"];
+					if ([ssid isKindOfClass:[NSString class]] && ssid.length) return ssid;
+				}
+			}
+		}
+	} @catch (NSException *e) {
+	}
+	// 退路：SBWiFiManager 只读接口（部分系统/进程里仍可用）
 	@try {
 		id wifiManager = [NSClassFromString(@"SBWiFiManager") performSelector:@selector(sharedInstance)];
 		if (wifiManager && [wifiManager respondsToSelector:@selector(currentNetworkName)]) {
@@ -31,22 +49,18 @@ static NSString *WENCurrentSSID(void)
 	return nil;
 }
 
-static NSInteger WENSecurityModeForNetwork(WENNetworkRef network, WENGetPropertyFn getProp)
+// v2.5.0：密码只读 helper dump 的缓存，Preferences 进程绝不碰 MobileWiFi 密码 API。
+static NSString *WENPasswordForSSID(NSString *ssid)
 {
+	if (!ssid.length) return @"";
 	@try {
-		if (!network || !getProp) return 4;	// 默认按 WPA 处理（扫码串写 WPA 最通用）
-		CFTypeRef wep = getProp(network, CFSTR("WEP"));
-		BOOL isWEP = wep && CFGetTypeID(wep) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)wep);
-		if (isWEP) return 1;				// kCWSecurityWEP
-		CFTypeRef sec = getProp(network, CFSTR("SecurityMode"));
-		if (sec && CFGetTypeID(sec) == CFNumberGetTypeID()) {
-			int m = 0;
-			CFNumberGetValue((CFNumberRef)sec, kCFNumberIntType, &m);
-			if (m > 0) return m;
-		}
+		NSDictionary *cache = [NSDictionary dictionaryWithContentsOfFile:
+			@"/var/mobile/Library/Caches/com.liush.wifienhancer/known_passwords.plist"];
+		NSString *pass = cache[ssid];
+		if ([pass isKindOfClass:[NSString class]]) return pass;
 	} @catch (NSException *e) {
 	}
-	return 4;
+	return @"";
 }
 
 // 扫码串规范（iOS 相机、微信扫一扫、安卓相机都认这套）：
@@ -224,48 +238,13 @@ static NSString *WENQREscape(NSString *s)
 	NSString *ssid = WENCurrentSSID();
 	if (!ssid.length) return nil;
 
-	// 密码必须走 MobileWiFi（只有它读得到已保存网络密码），全程判空：
-	void *handle = dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi", RTLD_NOW);
-	if (!handle) {
-		return @{ @"ssid": ssid, @"password": @"", @"security": @(4) };
-	}
-	@try {
-		WENCreateFn create = (WENCreateFn)dlsym(handle, "WiFiManagerClientCreate");
-		WENGetDeviceFn getDevice = (WENGetDeviceFn)dlsym(handle, "WiFiManagerClientGetDevice");
-		WENCurrentNetworkFn current = (WENCurrentNetworkFn)dlsym(handle, "WiFiDeviceClientCopyCurrentNetwork");
-		if (!current) current = (WENCurrentNetworkFn)dlsym(handle, "WiFiDeviceClientGetCurrentNetwork");
-		WENSSIDFn getSSID = (WENSSIDFn)dlsym(handle, "WiFiNetworkGetSSID");
-		WENPasswordFn copyPass = (WENPasswordFn)dlsym(handle, "WiFiNetworkCopyPassword");
-		WENGetPropertyFn getProp = (WENGetPropertyFn)dlsym(handle, "WiFiNetworkGetProperty");
-
-		WENManagerRef manager = create ? create(NULL, 0) : NULL;
-		if (!manager) {
-			return @{ @"ssid": ssid, @"password": @"", @"security": @(4) };
-		}
-		WENDeviceRef device = getDevice ? getDevice(manager) : NULL;
-		WENNetworkRef network = (device && current) ? current(device) : NULL;
-		NSString *pass = @"";
-		NSInteger security = 4;
-		if (network) {
-			security = WENSecurityModeForNetwork(network, getProp);
-			// 校验 MobileWiFi 报的当前网络名与 UI 一致，不一致就不拿它的密码（防止连错网络）
-			CFStringRef mwSSID = getSSID ? getSSID(network) : NULL;
-			if (mwSSID && CFGetTypeID(mwSSID) == CFStringGetTypeID()) {
-				NSString *mwName = (__bridge NSString *)mwSSID;
-				if ([mwName isEqualToString:ssid] && copyPass) {
-					CFStringRef p = copyPass(network);
-					if (p && CFGetTypeID(p) == CFStringGetTypeID() && CFStringGetLength(p) > 0) {
-						pass = (__bridge NSString *)p;
-					}
-					// CopyPassword 是 Get 系还是 Copy 系不明确，不能贸然 CFRelease——
-					// 判断网络页老代码就是没判空 + 乱释放才闪退的。宁可泄漏一个字符串，绝不崩。
-				}
-			}
-		}
-		return @{ @"ssid": ssid, @"password": pass, @"security": @(security) };
-	} @catch (NSException *e) {
-		return @{ @"ssid": ssid, @"password": @"", @"security": @(4) };
-	}
+	// v2.5.0：全程只读磁盘缓存，Preferences 进程不再 dlopen MobileWiFi。
+	// 根因：Preferences 没 wifi.manager-access，create/GetDevice 在 XPC 握手期
+	// SIGBUS（信号级 @try 抓不住）——二维码按钮点了没反应/提示未连接就是它。
+	// 密码由 helper（有 entitlement）dump 到 known_passwords.plist，这里只读。
+	NSString *pass = WENPasswordForSSID(ssid);
+	NSInteger security = 4;  // 默认 WPA，扫码串最通用；WEP/开放网络极少，且快照只给字符串描述
+	return @{ @"ssid": ssid, @"password": pass, @"security": @(security) };
 }
 
 + (NSString *)wifienhancer_payloadForSSID:(NSString *)ssid

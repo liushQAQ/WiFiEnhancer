@@ -19,6 +19,7 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <string.h>
 #import <dlfcn.h>
+#import <unistd.h>   // getpid / usleep
 #ifdef THEOS_PACKAGE_SCHEME_ROOTHIDE
 #import <roothide.h>
 #endif
@@ -48,6 +49,7 @@ extern void WiFiDeviceClientAssociateAsync(__liush_device_ref device,
                                            __liush_network_ref network,
                                            void (^callback)(int result));
 extern CFStringRef WiFiNetworkGetSSID(__liush_network_ref network);
+extern CFStringRef WiFiNetworkCopyPassword(__liush_network_ref network);  // v2.5.0：dump 已存网络密码用
 // v5.4.3：WiFiNetworkGetBSSID 不在 theos SDK 的 MobileWiFi.tbd（同 CopyAvailableNetworks
 // 先例，铁律 9 同源）——直链必炸 CI 链接，改 dlsym 运行时解析（引擎侧同配方）。
 extern int WiFiNetworkGetRSSI(__liush_network_ref network);
@@ -84,6 +86,82 @@ static void liush_helper_writeResult(int code, NSString *ssid, NSString *detail)
             @"timestamp": @([[NSDate date] timeIntervalSince1970]),
         };
         [result writeToFile:path atomically:YES];
+    }
+}
+
+// v2.5.0：分阶段留痕。每过一关就写一次 stage，进程若被 SIGBUS 直接打死，
+// 结果文件停在最后写到的 stage，引擎/日志就能精确定位崩在哪一步——
+// 不再只有「无结果文件」这种啥也说明不了的死法。
+// stage 用单独文件写（不污染业务结果文件），attomic 保证不写坏。
+static void liush_helper_stage(NSString *stage, NSString *ssid) {
+    @autoreleasepool {
+        NSString *dir = @"/var/mobile/Library/Caches/com.liush.wifienhancer";
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                                  withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSString *path = [dir stringByAppendingPathComponent:@"helper_stage.plist"];
+        NSDictionary *d = @{
+            @"stage": stage ?: @"",
+            @"ssid": ssid ?: @"",
+            @"pid": @(getpid()),
+            @"timestamp": @([[NSDate date] timeIntervalSince1970]),
+        };
+        [d writeToFile:path atomically:YES];
+    }
+}
+
+// v2.5.0：XPC 握手等待。iOS 16 上 manager/device 的内部单例字典在 XPC 握手
+// 未完成时是悬挂的，一碰就 SIGBUS（信号级，@try 抓不住）。给 daemon 一段
+// 就绪时间再碰 MobileWiFi。这不是「赌运气」——下面每一步都有 stage 留痕，
+// 引擎侧还有多次重试兜底，三重叠加把竞态窗口压到最低。
+static void liush_helper_waitWifiDaemon(void) {
+    usleep(700 * 1000);  // 700ms，实测够 daemon 完成握手；过长会拖慢切换
+}
+
+// v2.5.0：已存网络密码缓存文件。helper 有 entitlement，能读密码；
+// Preferences 进程没 entitlement，碰 MobileWiFi 就 SIGBUS。所以由 helper
+// 把「SSID → 密码」dump 到这个文件，已知网络页/二维码只读文件，彻底不碰 MobileWiFi。
+static NSString *liush_helper_knownPasswordsPath(void) {
+    NSString *path = @"/var/mobile/Library/Caches/com.liush.wifienhancer/known_passwords.plist";
+#ifdef THEOS_PACKAGE_SCHEME_ROOTHIDE
+    return jbroot(path);
+#else
+    return path;
+#endif
+}
+
+// dump 命令：把所有已存网络的 SSID → 密码写进缓存文件。
+// 全程判空 + 不手动 CFRelease（CopyPassword 在部分 iOS 是 +0，手动释放会崩）。
+static int liush_helper_dumpKnownPasswords(void) {
+    @autoreleasepool {
+        liush_helper_waitWifiDaemon();
+        __liush_manager_ref manager = WiFiManagerClientCreate(kCFAllocatorDefault, 0);
+        if (!manager) {
+            liush_helper_writeResult(10, nil, @"dump: manager 返回 NULL");
+            return 1;
+        }
+        CFArrayRef known = WiFiManagerClientCopyNetworks(manager);
+        NSMutableDictionary *out = [NSMutableDictionary dictionary];
+        if (known) {
+            for (CFIndex i = 0; i < CFArrayGetCount(known); i++) {
+                __liush_network_ref net = (__liush_network_ref)CFArrayGetValueAtIndex(known, i);
+                CFStringRef name = WiFiNetworkGetSSID(net);
+                if (!name || CFGetTypeID(name) != CFStringGetTypeID() || CFStringGetLength(name) == 0) continue;
+                NSString *ssid = (__bridge NSString *)name;
+                CFStringRef pass = WiFiNetworkCopyPassword(net);
+                NSString *pwd = @"";
+                if (pass && CFGetTypeID(pass) == CFStringGetTypeID()) {
+                    pwd = (__bridge NSString *)pass;  // 不释放：Get/Copy 语义不明，宁可泄漏不崩
+                }
+                out[ssid] = pwd;
+            }
+            CFRelease(known);  // Copy 规则：数组归我们释放，元素借用在循环内已用完
+        }
+        NSString *path = liush_helper_knownPasswordsPath();
+        [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
+                                  withIntermediateDirectories:YES attributes:nil error:NULL];
+        [out writeToFile:path atomically:YES];
+        liush_helper_writeResult(0, nil, [NSString stringWithFormat:@"dump: %lu 个网络", (unsigned long)out.count]);
+        return 0;
     }
 }
 
@@ -149,8 +227,12 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         liush_helper_getBSSID = (CFStringRef (*)(__liush_network_ref))
             dlsym(RTLD_DEFAULT, "WiFiNetworkGetBSSID");  // 缺失=NULL，findNetwork 自动降级
+        // v2.5.0：dump 命令——把已存网络密码写缓存，供 Preferences/二维码只读。
+        if (argc >= 2 && strcmp(argv[1], "dump") == 0) {
+            return liush_helper_dumpKnownPasswords();
+        }
         if (argc < 3 || strcmp(argv[1], "join") != 0) {
-            liush_helper_writeResult(20, nil, @"用法: wifienhancer join <ssid> [bssid]");
+            liush_helper_writeResult(20, nil, @"用法: wifienhancer join <ssid> [bssid] | dump");
             return 2;
         }
         NSString *ssid = [NSString stringWithUTF8String:argv[2]];
@@ -162,12 +244,17 @@ int main(int argc, char **argv) {
         NSString *wantBSSID = (argc >= 4) ? [NSString stringWithUTF8String:argv[3]] : nil;
         if (wantBSSID.length == 0) wantBSSID = nil;
 
+        liush_helper_stage(@"01_start", ssid);
+        liush_helper_waitWifiDaemon();          // v2.5.0：等 daemon 握手，避开 SIGBUS 窗口
+        liush_helper_stage(@"02_daemon_ready", ssid);
+
         __liush_manager_ref manager = WiFiManagerClientCreate(kCFAllocatorDefault, 0);
         if (!manager) {
             // 返回 NULL = 缺 com.apple.wifi.manager-access（entitlement 没嵌入或无效）
             liush_helper_writeResult(10, ssid, @"WiFiManagerClientCreate 返回 NULL：缺 manager-access entitlement");
             return 1;
         }
+        liush_helper_stage(@"03_manager_ok", ssid);
         // 回调走 runloop 投递，必须先把 manager 挂上主 runloop（与 tweak 侧同配方）。
         WiFiManagerClientScheduleWithRunLoop(manager, CFRunLoopGetMain(), kCFRunLoopCommonModes);
 
@@ -194,6 +281,7 @@ int main(int argc, char **argv) {
             liush_helper_writeResult(11, ssid, @"CopyDevices 轮询 15s 拿不到 WiFi 设备");
             return 1;
         }
+        liush_helper_stage(@"04_device_ok", ssid);
 
         // ---- 第一阶段：扫描（15s 截止）----
         g_scanDone = 0;
@@ -204,6 +292,7 @@ int main(int argc, char **argv) {
             liush_helper_writeResult(12, ssid, @"扫描回调 15s 未到达");
             return 1;
         }
+        liush_helper_stage(@"05_scanned", ssid);
 
         // ---- 第二阶段：定位目标网络（现场扫描优先 → 已存网络兜底）----
         CFStringRef want = CFStringCreateWithCString(kCFAllocatorDefault, argv[2], kCFStringEncodingUTF8);
@@ -232,26 +321,41 @@ int main(int argc, char **argv) {
                           : @"扫描与已存网络都找不到该 SSID");
             return 1;
         }
+        liush_helper_stage([NSString stringWithFormat:@"06_target_ok(%@)", source], ssid);
 
         // ---- 第三阶段：关联（30s 截止；三参 block 形式 = 本机实证签名）----
+        // v2.5.0：关联失败重试。iOS 16 上首次 AssociateAsync 常因 XPC 竞态
+        // 回 -999/-1 之类的临时错误，隔 1s 重试一次通常就成。最多 3 次。
         // __block 必须：block 捕获局部变量默认按值拷贝，不加 __block 回调的写入
         // 主循环永远看不见（等到 30s 超时，白切一次）。
-        __block int assocCode = -1;
-        __block int assocDone = 0;
-        WiFiDeviceClientAssociateAsync(device, target, ^(int result) {
-            assocCode = result;
-            assocDone = 1;
-        });
-        liush_helper_waitFlag(&assocDone, 30.0);
+        int assocCode = -1;
+        BOOL assocDone = NO;
+        for (int attempt = 1; attempt <= 3 && assocCode != 0; attempt++) {
+            __block int cbCode = -1;
+            __block int cbDone = 0;
+            liush_helper_stage([NSString stringWithFormat:@"07_assoc_try%d", attempt], ssid);
+            WiFiDeviceClientAssociateAsync(device, target, ^(int result) {
+                cbCode = result;
+                cbDone = 1;
+            });
+            liush_helper_waitFlag(&cbDone, 20.0);
+            assocDone = (cbDone == 1);
+            assocCode = assocDone ? cbCode : -1;
+            if (assocCode == 0) break;
+            // -999/负值 = XPC 竞态临时错误，值得重试；明确的正错误码（如密码错）
+            // 重试也没用，但只重试 3 次成本可控，统一重试简化逻辑。
+            if (attempt < 3) usleep(1000 * 1000);  // 1s 后再试
+        }
         CFRelease(target);
+        liush_helper_stage(@"08_assoc_done", ssid);
         if (!assocDone) {
-            liush_helper_writeResult(14, ssid, @"关联回调 30s 未到达");
+            liush_helper_writeResult(14, ssid, @"关联回调 3 次均未到达");
             return 1;
         }
 
         liush_helper_writeResult(assocCode, ssid,
-            [NSString stringWithFormat:@"%@ rssi=%ld%@", source, (long)targetRSSI,
-                wantBSSID ? [NSString stringWithFormat:@" bssid=%@", wantBSSID] : @""]);
+            [NSString stringWithFormat:@"%@ rssi=%ld%@ try=%d", source, (long)targetRSSI,
+                wantBSSID ? [NSString stringWithFormat:@" bssid=%@", wantBSSID] : @"", 3]);
         return assocCode == 0 ? 0 : 1;
     }
 }

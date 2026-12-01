@@ -109,6 +109,8 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
 @property (nonatomic, assign) BOOL wasLocked;
 // 上一次写进日志的「为什么没动作」，用于去重，避免每 5 秒刷一行。
 @property (nonatomic, copy) NSString *lastReason;
+// v2.5.0：上次让 helper dump 已存网络密码的时间（5 分钟一次，供已知网络页/二维码只读）。
+@property (nonatomic, strong) NSDate *lastDumpAt;
 @end
 
 @implementation WiFiEnhancerEngine
@@ -156,6 +158,13 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
     [WiFiEnhancerLog wifienhancer_log:@"引擎启动 v%s，静默校验间隔 %.0fs",
         WIFIENHANCER_VERSION, WiFiEnhancerTickInterval];
     [self wifienhancer_selfCheck];
+    // v2.5.0：启动后延迟 3s dump 一次已存网络密码（等 XPC 安定），
+    // 让已知网络页/二维码一装好就有密码缓存可读。
+    __weak WiFiEnhancerEngine *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        [weakSelf wifienhancer_dumpPasswordsViaHelper];
+    });
 }
 
 // 一段能独立看懂的自检：即使「详细日志」是关的，也写进日志。
@@ -272,6 +281,10 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
         [WiFiEnhancerLog wifienhancer_log:@"心跳：%@ | 上次扫描见到 %ld 个网络",
             connected ? [NSString stringWithFormat:@"%@ %lddBm", ssid, (long)rssi] : @"未连接",
             (long)self.lastScanCount];
+        // v2.5.0：每 5 分钟刷新一次已存网络密码缓存，供已知网络页/二维码只读。
+        if (!self.lastDumpAt || -[self.lastDumpAt timeIntervalSinceNow] > 300.0) {
+            [self wifienhancer_dumpPasswordsViaHelper];
+        }
     }
     [self wifienhancer_enqueueForced:NO];
 }
@@ -390,36 +403,68 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
     return bestMesh;
 }
 
-- (BOOL)wifienhancer_executeSwitchViaHelper:(NSString *)ssid bssid:(NSString *)bssid {
+// v2.5.0：让 helper 把已存网络密码 dump 到缓存文件（已知网络页/二维码只读它）。
+// 面板进程没 entitlement 不能自己读密码，全靠这份缓存。低频调用（5 分钟 + 启动一次）。
+- (void)wifienhancer_dumpPasswordsViaHelper {
+    NSString *binary = wifienhancer_helperBinaryPath();
+    if (binary.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:binary]) return;
+    const char *path = [binary fileSystemRepresentation];
+    const char *args[] = {path, "dump", NULL};
+    pid_t pid = -1;
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    int rc = posix_spawn(&pid, path, &actions, NULL, (char *const *)args, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (rc != 0 || pid <= 0) {
+        [WiFiEnhancerLog wifienhancer_verbose:@"dump 密码：spawn 失败 rc=%d", rc];
+        return;
+    }
+    int status = 0;
+    for (NSInteger waited = 0; waited < 8000; waited += 200) {
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid || (r < 0 && errno == ECHILD)) break;
+        usleep(200 * 1000);
+    }
+    self.lastDumpAt = [NSDate date];
+    [WiFiEnhancerLog wifienhancer_verbose:@"dump 密码：helper 退出码 %d", WIFEXITED(status) ? WEXITSTATUS(status) : -1];
+}
+
+// v2.5.0：单次启动 helper 并等到退出。返回结果文件内容（可能为空），
+// signaled 回传「进程是否被信号打死」（SIGBUS 崩溃 = YES，这是 iOS16 关联失败的主因）。
+- (NSDictionary *)wifienhancer_runHelperOnce:(NSString *)ssid
+                                       bssid:(NSString *)bssid
+                                    signaled:(BOOL *)signaled {
     NSString *binary = wifienhancer_helperBinaryPath();
     if (binary.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:binary]) {
         [WiFiEnhancerLog wifienhancer_log:@"切换中止：独立工具不存在（%@）", binary];
-        return NO;
+        if (signaled) *signaled = NO;
+        return nil;
     }
-    // 先清旧结果，防止读到上一次切换留下的文件。
+    // 先清旧结果 + 旧 stage，防止读到上一次切换留下的文件。
     remove([wifienhancer_helperResultPath() fileSystemRepresentation]);
+    remove([@"/var/mobile/Library/Caches/com.liush.wifienhancer/helper_stage.plist" fileSystemRepresentation]);
 
     const char *path = [binary fileSystemRepresentation];
-    // v5.4.3：第 4 参为目标 BSSID（同名兜底用）；空串 = 不指定，系统自选。
     const char *bssidArg = (bssid.length > 0) ? [bssid fileSystemRepresentation] : "";
     const char *args[] = {path, "join", [ssid fileSystemRepresentation], bssidArg, NULL};
     pid_t pid = -1;
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
-    // 输出丢弃到 /dev/null：结果只走结果文件，不污染 SpringBoard 日志。
     posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
     posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
     int rc = posix_spawn(&pid, path, &actions, NULL, (char *const *)args, environ);
     posix_spawn_file_actions_destroy(&actions);
     if (rc != 0 || pid <= 0) {
         [WiFiEnhancerLog wifienhancer_log:@"切换中止：posix_spawn 失败 rc=%d", rc];
-        return NO;
+        if (signaled) *signaled = NO;
+        return nil;
     }
     [WiFiEnhancerLog wifienhancer_log:
         @"切换执行已移交独立工具（pid %d%@）：SpringBoard 内不再直接调关联 API",
         (int)pid, (bssid.length > 0) ? [NSString stringWithFormat:@"，指定 BSSID %@", bssid] : @""];
 
-    // waitpid 轮询，35s 截止（helper 内部扫描 15s / 关联 30s 各有截止，这里是兜底）。
     int status = 0;
     BOOL exited = NO;
     for (NSInteger waitedMs = 0; waitedMs < 35000; waitedMs += 200) {
@@ -431,27 +476,53 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
     if (!exited) {
         kill(pid, SIGKILL);
         waitpid(pid, &status, 0);
-        [WiFiEnhancerLog wifienhancer_log:@"独立工具 35s 未退出，已强制结束（结果按失败处理）"];
+        [WiFiEnhancerLog wifienhancer_log:@"独立工具 35s 未退出，已强制结束"];
+        if (signaled) *signaled = NO;
+        return nil;
+    }
+    BOOL sig = WIFSIGNALED(status);
+    int exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    [WiFiEnhancerLog wifienhancer_verbose:@"独立工具退出码 %d 被信号打死=%d", exitCode, sig];
+    if (signaled) *signaled = sig;
+    return [NSDictionary dictionaryWithContentsOfFile:wifienhancer_helperResultPath()];
+}
+
+- (BOOL)wifienhancer_executeSwitchViaHelper:(NSString *)ssid bssid:(NSString *)bssid {
+    // v2.5.0：进程级重试。helper 若在 XPC 握手阶段被 SIGBUS 打死（结果文件空），
+    // 重启 helper 再试一次——竞态是概率的，两次里撞过一次就切成功。
+    for (NSInteger attempt = 1; attempt <= 2; attempt++) {
+        BOOL signaled = NO;
+        NSDictionary *result = [self wifienhancer_runHelperOnce:ssid bssid:bssid signaled:&signaled];
+        NSInteger helperCode = [result[@"code"] isKindOfClass:[NSNumber class]] ? [result[@"code"] integerValue] : -999;
+        NSString *helperSSID = result[@"ssid"];
+        BOOL ok = (helperCode == 0)
+            && [helperSSID isKindOfClass:[NSString class]]
+            && [helperSSID isEqualToString:ssid];
+        if (ok) {
+            [WiFiEnhancerLog wifienhancer_log:
+                @"独立工具回报：关联 %@ 成功（%@）", ssid, result[@"detail"] ?: @""];
+            return YES;
+        }
+
+        // 失败：把 helper 崩在最后一步的 stage 带出来，彻底告别「无结果文件」这种死法。
+        NSDictionary *stage = [NSDictionary dictionaryWithContentsOfFile:
+            @"/var/mobile/Library/Caches/com.liush.wifienhancer/helper_stage.plist"];
+        [WiFiEnhancerLog wifienhancer_log:
+            @"独立工具回报：关联 %@ 失败 code=%ld（%@）| 进程被信号打死=%d | 卡在阶段=%@ pid=%@",
+            ssid, (long)helperCode, result[@"detail"] ?: @"无结果文件",
+            signaled, stage[@"stage"] ?: @"无", stage[@"pid"] ?: @"-"];
+
+        // 只有「进程崩溃 / 无结果文件」才值得重启重试；明确的业务失败码（找不到 SSID、
+        // 密码错误等）重试也没用，直接返回。
+        BOOL worthRetry = (signaled || helperCode == -999);
+        if (attempt < 2 && worthRetry) {
+            [WiFiEnhancerLog wifienhancer_log:@"helper 崩溃/无结果，1s 后重启 helper 重试（第 2 次）"];
+            usleep(1000 * 1000);
+            continue;
+        }
         return NO;
     }
-    int exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-    [WiFiEnhancerLog wifienhancer_verbose:@"独立工具退出码 %d，读取结果文件", exitCode];
-
-    // 业务成败以结果文件为准（helper 的业务 code 在文件里，退出码只做参考）。
-    NSDictionary *result = [NSDictionary dictionaryWithContentsOfFile:wifienhancer_helperResultPath()];
-    NSInteger helperCode = [result[@"code"] isKindOfClass:[NSNumber class]] ? [result[@"code"] integerValue] : -999;
-    NSString *helperSSID = result[@"ssid"];
-    BOOL ok = (helperCode == 0)
-        && [helperSSID isKindOfClass:[NSString class]]
-        && [helperSSID isEqualToString:ssid];
-    if (ok) {
-        [WiFiEnhancerLog wifienhancer_log:
-            @"独立工具回报：关联 %@ 成功（%@）", ssid, result[@"detail"] ?: @""];
-    } else {
-        [WiFiEnhancerLog wifienhancer_log:
-            @"独立工具回报：关联 %@ 失败 code=%ld（%@）", ssid, (long)helperCode, result[@"detail"] ?: @"无结果文件"];
-    }
-    return ok;
+    return NO;
 }
 
 - (void)wifienhancer_evaluateForced:(BOOL)forced {
