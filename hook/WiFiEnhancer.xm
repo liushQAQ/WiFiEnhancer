@@ -2,6 +2,10 @@
 // 自动择优切换引擎（同一份 dylib 内，SpringBoard 侧运行）
 #import "WiFiEnhancerConfig.h"
 #import "WiFiEnhancerEngine.h"
+// 协议代际探测失败时落一条诊断到日志，便于真机定位属性名（最多 3 条）
+#import "WiFiEnhancerLog.h"
+// WiFi 二维码分享（扫码直连）
+#import "WiFiEnhancerQR.h"
 
 
 #define NSLog1(...)
@@ -254,6 +258,70 @@ static NSInteger WENPhyModeFromSavedNetwork(NSString *bssid)
 	return mode;
 }
 
+// 探测失败时的一次性诊断：把「类名 / 候选属性有没有、是什么类型 / attributes 的 key 列表 /
+// 类里跟代际有关的方法名」写进日志。最多 3 条，不影响滚动性能。
+static NSString* WENProbeMethods(id obj)
+{
+	NSMutableArray *out = [NSMutableArray array];
+	@try {
+		unsigned int n = 0;
+		Method *ms = class_copyMethodList([obj class], &n);
+		for (unsigned i = 0; i < n && out.count < 80; i++) {
+			NSString *nm = NSStringFromSelector(method_getName(ms[i]));
+			NSString *low = nm.lowercaseString;
+			if ([low containsString:@"ie"] || [low containsString:@"mode"] || [low containsString:@"proto"] ||
+				[low containsString:@"phy"] || [low containsString:@"cap"] || [low containsString:@"gener"] ||
+				[low containsString:@"type"]) {
+				[out addObject:nm];
+			}
+		}
+		if (ms) free(ms);
+	} @catch (NSException *e) {
+	}
+	return [out componentsJoinedByString:@","];
+}
+
+static void WENDiagScanRecord(WFNetworkScanRecord *net)
+{
+	static NSInteger fired = 0;
+	if (fired >= 3 || !net) return;
+	fired++;
+	@try {
+		NSMutableString *s = [NSMutableString stringWithFormat:@"[diag] 协议探测未命中 class=%@ ssid=%@ bssid=%@ ch=%@",
+							  NSStringFromClass([net class]), net.ssid, net.bssid, [net channel]];
+		NSArray *sels = @[@"ieData", @"phyMode", @"rawScanResult", @"supportedPHYModes", @"ie",
+						  @"informationElementData", @"protocol", @"networkType", @"wifiNetwork"];
+		for (NSString *sn in sels) {
+			BOOL has = [net respondsToSelector:NSSelectorFromString(sn)];
+			NSString *desc = @"-";
+			if (has) {
+				id v = nil;
+				@try {
+					v = [net valueForKey:sn];
+				} @catch (NSException *e) {
+				}
+				if ([v isKindOfClass:[NSData class]]) {
+					desc = [NSString stringWithFormat:@"NSData(%lu)", (unsigned long)[(NSData *)v length]];
+				} else {
+					desc = v ? NSStringFromClass([v class]) : @"nil";
+				}
+			}
+			[s appendFormat:@" | %@=%@", sn, desc];
+		}
+		NSDictionary *attr = nil;
+		@try {
+			attr = [net attributes];
+		} @catch (NSException *e) {
+		}
+		if ([attr isKindOfClass:[NSDictionary class]] && attr.count) {
+			[s appendFormat:@" || attrKeys=%@", [[attr allKeys] componentsJoinedByString:@","]];
+		}
+		[s appendFormat:@" || methods=%@", WENProbeMethods(net)];
+		[WiFiEnhancerLog wifienhancer_log:@"%@", s];
+	} @catch (NSException *e) {
+	}
+}
+
 static NSString* WENGenerationCompute(WFNetworkScanRecord *net)
 {
 	@try {
@@ -337,6 +405,7 @@ static NSString* WENGenerationCompute(WFNetworkScanRecord *net)
 		if (ht) return @"WiFi4";
 	} @catch (NSException *e) {
 	}
+	WENDiagScanRecord(net);
 	return nil;
 }
 
@@ -808,6 +877,51 @@ static WFNetworkListController* currDelegate;
 			}
 			[tableV addSubview:refreshControl];
 		}
+
+		// 二维码分享：右上角一个扫码图标，点开就是「当前已连接 WiFi」的扫码串。
+		// 只在 WiFi 页装一次（tag 4462 认领），不覆盖系统原有的「编辑」按钮。
+		@try {
+			NSMutableArray *items = [NSMutableArray array];
+			BOOL found = NO;
+			for (UIBarButtonItem *it in (self.navigationItem.rightBarButtonItems ?: @[])) {
+				if (it.tag == 4462) found = YES;
+				[items addObject:it];
+			}
+			if (!found) {
+				UIBarButtonItem *qr =
+					[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"qrcode"]
+													 style:UIBarButtonItemStylePlain
+													target:self
+													action:@selector(wifienhancer_showQRCode:)];
+				qr.tag = 4462;
+				[items insertObject:qr atIndex:0];
+				self.navigationItem.rightBarButtonItems = items;
+			}
+		} @catch(NSException* ex) {
+		}
+}
+%new
+- (void)wifienhancer_showQRCode:(id)sender
+{
+	@try {
+		WFNetworkScanRecord *cur = nil;
+		@try {
+			cur = [self currentNetwork];
+		} @catch(NSException* ex) {
+		}
+		NSString *ssid = cur.ssid;
+		NSInteger mode = 0;
+		@try {
+			mode = (NSInteger)[cur securityMode];
+		} @catch(NSException* ex) {
+		}
+		NSString *pass = ssid.length ? getPassForNetworkName(ssid) : nil;
+		[WiFiEnhancerQR wifienhancer_presentForSSID:ssid
+										  password:pass
+									  securityMode:mode
+											  host:self];
+	} @catch(NSException* ex) {
+	}
 }
 %new
 - (void)refreshScan:(UIRefreshControl *)refresh

@@ -3,7 +3,7 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = WiFiEnhancer
 
 WiFiEnhancer_FILES = WiFiEnhancer.xm $(wildcard ../autoswitch/*.m)
-WiFiEnhancer_FRAMEWORKS = UIKit Security Foundation CoreFoundation
+WiFiEnhancer_FRAMEWORKS = UIKit Security Foundation CoreFoundation CoreImage
 # Preferences 只为拿 PSListController/PSSpecifier 头（APNetworksController 的父类），
 # 运行时该框架在设置进程里本来就已加载。
 WiFiEnhancer_PRIVATE_FRAMEWORKS = MobileWiFi Preferences
