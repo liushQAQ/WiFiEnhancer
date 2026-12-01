@@ -1,0 +1,6 @@
+#!/bin/sh
+# 装完立即杀掉设置进程，让 PreferenceLoader 重新扫描插件列表，
+# 否则设置页要等用户手动重启 App 才能看到 GoodWiFi 条目。
+export PATH="/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+killall -9 Preferences 2>/dev/null || true
+exit 0
