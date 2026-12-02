@@ -170,6 +170,16 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
 // 一段能独立看懂的自检：即使「详细日志」是关的，也写进日志。
 // 目的是让老总只发这一段就能定位问题，不用猜。
 - (void)wifienhancer_selfCheck {
+    // v2.7.4 防崩加固：selfCheck 调 MobileWiFi 私有 API，CF 通知回调与启动路径都会调到，
+    // 异常同样不能逃进 SpringBoard。
+    @try {
+        [self wifienhancer_selfCheckImpl];
+    } @catch (NSException *e) {
+        [WiFiEnhancerLog wifienhancer_log:@"[防崩] selfCheck 异常已拦截：%@ — %@\n%@", e.name, e.reason, e.callStackSymbols];
+    }
+}
+
+- (void)wifienhancer_selfCheckImpl {
     WiFiEnhancerConfig *config = [WiFiEnhancerConfig wifienhancer_shared];
     WiFiEnhancerMobileWiFi *wifi = [WiFiEnhancerMobileWiFi wifienhancer_shared];
     BOOL enabled = [config wifienhancer_isEnabled];
@@ -248,6 +258,17 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
 }
 
 - (void)wifienhancer_tick:(NSTimer *)timer {
+    // v2.7.4 防崩加固：tick 由 NSTimer selector 直调，跑在 SpringBoard 主 runloop。
+    // 之前任何一次未捕获异常都会直接 SIGABRT 拖垮整个桌面。异常一律拦截记日志，
+    // 引擎下一拍照常跑，绝不把异常抛进 SpringBoard。
+    @try {
+        [self wifienhancer_tickImpl:timer];
+    } @catch (NSException *e) {
+        [WiFiEnhancerLog wifienhancer_log:@"[防崩] tick 异常已拦截：%@ — %@\n%@", e.name, e.reason, e.callStackSymbols];
+    }
+}
+
+- (void)wifienhancer_tickImpl:(NSTimer *)timer {
     WiFiEnhancerConfig *config = [WiFiEnhancerConfig wifienhancer_shared];
     // 解锁瞬间重置「未连接自动连」的尝试计数，给新一轮 3 次机会。
     BOOL locked = [self wifienhancer_screenIsLocked];
@@ -406,6 +427,15 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
 // v2.5.0：让 helper 把已存网络密码 dump 到缓存文件（已知网络页/二维码只读它）。
 // 面板进程没 entitlement 不能自己读密码，全靠这份缓存。低频调用（5 分钟 + 启动一次）。
 - (void)wifienhancer_dumpPasswordsViaHelper {
+    // v2.7.4 防崩加固：dump 在后台队列/延迟块里跑，异常未捕获同样 SIGABRT 崩进程。
+    @try {
+        [self wifienhancer_dumpPasswordsViaHelperImpl];
+    } @catch (NSException *e) {
+        [WiFiEnhancerLog wifienhancer_log:@"[防崩] dump 异常已拦截：%@ — %@\n%@", e.name, e.reason, e.callStackSymbols];
+    }
+}
+
+- (void)wifienhancer_dumpPasswordsViaHelperImpl {
     NSString *binary = wifienhancer_helperBinaryPath();
     if (binary.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:binary]) return;
     const char *path = [binary fileSystemRepresentation];
@@ -526,6 +556,17 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
 }
 
 - (void)wifienhancer_evaluateForced:(BOOL)forced {
+    // v2.7.4 防崩加固：evaluate 在引擎串行队列里执行，调 MobileWiFi 扫描/读态。
+    // 必须在方法内部拦截：异常一旦逃出，外层 block 的 busy=YES 就永远不复位，
+    // 引擎卡死不说，异常还会崩掉 SpringBoard。拦在这里，busy 正常复位。
+    @try {
+        [self wifienhancer_evaluateForcedImpl:forced];
+    } @catch (NSException *e) {
+        [WiFiEnhancerLog wifienhancer_log:@"[防崩] evaluate 异常已拦截：%@ — %@\n%@", e.name, e.reason, e.callStackSymbols];
+    }
+}
+
+- (void)wifienhancer_evaluateForcedImpl:(BOOL)forced {
     WiFiEnhancerConfig *config = [WiFiEnhancerConfig wifienhancer_shared];
     if (![config wifienhancer_isEnabled]) {
         // 停用时也留一份快照，面板能明确显示「插件已停用」而不是空白。
