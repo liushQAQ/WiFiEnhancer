@@ -1,0 +1,9 @@
+Package: com.liush.svpfix
+Name: SplitViewPro防崩补丁
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: SpringBoard 防崩补丁：把 split-view-pro 并发修改 NSMutableDictionary 导致的堆损坏（SIGABRT free_small_botch 拖垮桌面）在源头串行化。未安装 Split View Pro 时空转，零副作用。安装后需 respring 生效。
+Maintainer: liush
+Author: liush
+Section: Tweaks
+Depends: mobilesubstrate

@@ -1,0 +1,89 @@
+name: Build SVPFix
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'svpfix/**'
+      - '.github/workflows/svpfix.yml'
+
+permissions:
+  contents: write
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+
+jobs:
+  build:
+    name: Build SVPFix (rootless)
+    runs-on: macos-15
+    outputs:
+      package_version: ${{ steps.bump.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Theos (RootHide)
+        run: |
+          git clone --depth 1 --recursive https://github.com/roothide/theos.git "$GITHUB_WORKSPACE/theos"
+          echo "THEOS=$GITHUB_WORKSPACE/theos" >> "$GITHUB_ENV"
+          echo "$GITHUB_WORKSPACE/theos/bin" >> "$GITHUB_PATH"
+          echo "THEOS_IGNORE_PARALLEL_BUILDING_NOTICE=yes" >> "$HOME/.theosrc"
+
+      - name: Install iOS SDK (iPhoneOS16.5)
+        run: |
+          set -euo pipefail
+          mkdir -p "$THEOS/sdks"
+          if [ -d "$THEOS/sdks/iPhoneOS16.5.sdk" ]; then
+            echo "iPhoneOS16.5.sdk already present"
+            exit 0
+          fi
+          SDK_STAGE="$(mktemp -d)"
+          trap 'rm -rf "$SDK_STAGE"' EXIT
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$SDK_STAGE/sdks"
+          git -C "$SDK_STAGE/sdks" sparse-checkout set iPhoneOS16.5.sdk
+          cp -R "$SDK_STAGE/sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+          ls -1 "$THEOS/sdks"
+
+      - name: Install Theos dependencies
+        run: |
+          brew install ldid dpkg xz
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+
+      - name: Bump Package Version
+        id: bump
+        working-directory: svpfix
+        run: |
+          BASE_VERSION=$(grep '^Version:' control | head -1 | awk '{print $2}' | cut -d- -f1)
+          VERSION="${BASE_VERSION}-${{ github.run_number }}"
+          echo "Using version: $VERSION"
+          sed -i '' "s/^Version: .*/Version: ${VERSION}/" control
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Package
+        working-directory: svpfix
+        run: |
+          make clean THEOS_PACKAGE_SCHEME=rootless
+          make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
+          echo "=== .deb files ==="
+          find ./packages -name "*.deb" -type f
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: svpfix-rootless
+          path: svpfix/packages/*.deb
+          if-no-files-found: error
+
+      - name: Create Release
+        if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ github.token }}
+          tag_name: svpfix-v${{ steps.bump.outputs.version }}
+          name: "SplitViewPro防崩补丁 v${{ steps.bump.outputs.version }}"
+          files: svpfix/packages/*.deb
