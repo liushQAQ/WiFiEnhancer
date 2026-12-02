@@ -55,9 +55,9 @@ static void WENLocateSVP(void) {
                 if (strcmp(seg->segname, "__TEXT") == 0) {
                     gSVPTextStart = base + seg->vmaddr;
                     gSVPTextEnd   = gSVPTextStart + seg->vmsize;
-                    WENSVPLog(@"已锁定 split-view-pro __TEXT: 0x%lx - 0x%lx (%u KB)",
-                              (unsigned long)gSVPTextStart, (unsigned long)gSVPTextEnd,
-                              seg->vmsize / 1024);
+                    WENSVPLog(@"已锁定 split-view-pro __TEXT: 0x%llx - 0x%llx (%llu KB)",
+                              (unsigned long long)gSVPTextStart, (unsigned long long)gSVPTextEnd,
+                              (unsigned long long)(seg->vmsize / 1024));
                     return;
                 }
             }
