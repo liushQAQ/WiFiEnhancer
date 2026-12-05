@@ -238,18 +238,26 @@ static NSInteger wifienhancer_pct(NSInteger rssi) {
     if (ssid) *ssid = nil;
     if (rssi) *rssi = 0;
     if (channel) *channel = 0;
-    if (_manager && _device && _currentNetwork && _networkSSID) {
+    BOOL hasPrivateAPI = (_manager && _device && _currentNetwork && _networkSSID);
+    if (hasPrivateAPI) {
         WiFiEnhancerNetworkRef network = _currentNetwork(_device);
+        BOOL ok = NO;
         if (network) {
             CFStringRef name = _networkSSID(network);
             if (name && CFGetTypeID(name) == CFStringGetTypeID() && CFStringGetLength(name) > 0) {
                 if (ssid) *ssid = (__bridge NSString *)name;
                 if (rssi && _networkRSSI) *rssi = _networkRSSI(network);
                 if (channel) *channel = [self wifienhancer_channelFor:network];
-                return YES;
+                ok = YES;
             }
+            CFRelease(network);  // v2.7.5：Copy 语义必须配对释放，原来每 5 秒泄漏一个
         }
+        if (ok) return YES;
+        // v2.7.5：私有 API 可用却读不到网络 = 真的断连，不能拿信号格数伪造 dBm，
+        // 否则会误判 connected=YES，走进“未连接状态扫描”那条安全模式路径。
+        return NO;
     }
+    // 私有 API 完全不可用（无 entitlement）时才用只读降级。
     return [self wifienhancer_readFallbackSSID:ssid rssi:rssi];
 }
 
@@ -447,6 +455,7 @@ static void wifienhancer_scanCallback(WiFiEnhancerDeviceRef device, CFArrayRef r
             if (network) {
                 bssid = [self wifienhancer_bssidFor:network];
                 security = [self wifienhancer_securityFor:network];
+                CFRelease(network);  // v2.7.5：同上，快照路径也漏
             }
         }
         current[@"ssid"] = currentSSID ?: @"";

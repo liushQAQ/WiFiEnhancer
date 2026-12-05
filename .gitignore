@@ -2,3 +2,4 @@
 packages/
 *.deb
 _check.py
+.secrets/

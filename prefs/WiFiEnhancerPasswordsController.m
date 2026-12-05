@@ -2,7 +2,10 @@
 
 // helper（有 wifi.manager-access entitlement）启动时把已存网络 SSID→密码 dump 到这个文件。
 // 本页只读它，Preferences 进程绝不调 MobileWiFi——这是「已知网络页闪退」的根治。
+// v2.7.5：改放 Application Support（Caches 会被系统清空），旧位置保留只读回落。
 static NSString * const kWENKnownPasswordsPath =
+    @"/var/mobile/Library/Application Support/com.liush.wifienhancer/known_passwords.plist";
+static NSString * const kWENKnownPasswordsLegacyPath =
     @"/var/mobile/Library/Caches/com.liush.wifienhancer/known_passwords.plist";
 
 @interface WiFiEnhancerPasswordsController () <UISearchResultsUpdating>
@@ -68,6 +71,9 @@ static NSString * const kWENKnownPasswordsPath =
 
 - (void)wifienhancer_load {
     NSDictionary *cache = [NSDictionary dictionaryWithContentsOfFile:kWENKnownPasswordsPath];
+    if (![cache isKindOfClass:[NSDictionary class]]) {
+        cache = [NSDictionary dictionaryWithContentsOfFile:kWENKnownPasswordsLegacyPath];
+    }
     NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
     if ([cache isKindOfClass:[NSDictionary class]]) {
         NSArray *ssids = [[cache allKeys] sortedArrayUsingSelector:@selector(caseInsensitiveCompare:)];

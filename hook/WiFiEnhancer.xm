@@ -624,10 +624,10 @@ static NSString* WENDetailString(WFNetworkScanRecord *net, NSString *rssiStr, BO
 			[tableV addSubview:refreshControl];
 		}
 		if(id _manager = (id)object_getIvar(self, class_getInstanceVariable([self class], "_manager"))) {
-			MSHookIvar<int>(_manager, "_rssiThreshold") = Enabled&&removeRSSILimit?(-1000):(-80);
+			MSHookIvar<int>(_manager, "_rssiThreshold") = Enabled&&removeRSSILimit?(-95):(-80);
 			// v2.6.0：强制隐藏系统「已知网络」入口。iOS 16 多巴胺上该页一点就闪退，
 			// 已存网络密码改在插件设置面板的独立列表页显示（见 WiFiEnhancerPasswordsController）。
-			MSHookIvar<BOOL>(_manager, "_showKnownNetworksUI") = NO;
+			if (Enabled) MSHookIvar<BOOL>(_manager, "_showKnownNetworksUI") = NO;
 		}
 	} @catch(NSException* ex) {
 	}
@@ -1020,9 +1020,13 @@ static WFNetworkListController* currDelegate;
 %hook WFClient
 - (BOOL)isKnownNetworkUIEnabled
 {
-	// v2.6.0：不再强制打开系统「已知网络」入口（iOS 16 上该页闪退）。
-	// 已存网络密码在插件设置面板的「已存网络密码」页查看。
-	return NO;
+	// v2.7.5：总开关关掉后恢复系统原行为，不再无条件藏入口。
+	if (Enabled) {
+		// v2.6.0：不再强制打开系统「已知网络」入口（iOS 16 上该页闪退）。
+		// 已存网络密码在插件设置面板的「已存网络密码」页查看。
+		return NO;
+	}
+	return %orig;
 }
 %end
 

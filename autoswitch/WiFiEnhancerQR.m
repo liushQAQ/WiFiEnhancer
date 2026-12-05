@@ -29,7 +29,7 @@ static void WENRefreshCurrentSSIDViaHelper(void)
 		posix_spawn_file_actions_destroy(&actions);
 		if (rc != 0 || pid <= 0) return;
 		int status = 0;
-		for (NSInteger waited = 0; waited < 8000; waited += 100) {
+		for (NSInteger waited = 0; waited < 1500; waited += 100) {
 			pid_t r = waitpid(pid, &status, WNOHANG);
 			if (r == pid || (r < 0 && errno == ECHILD)) break;
 			usleep(100 * 1000);
@@ -106,10 +106,15 @@ static NSString *WENPasswordForSSID(NSString *ssid)
 {
 	if (!ssid.length) return @"";
 	@try {
-		NSDictionary *cache = [NSDictionary dictionaryWithContentsOfFile:
-			@"/var/mobile/Library/Caches/com.liush.wifienhancer/known_passwords.plist"];
-		NSString *pass = cache[ssid];
-		if ([pass isKindOfClass:[NSString class]]) return pass;
+		NSArray<NSString *> *paths = @[
+			@"/var/mobile/Library/Application Support/com.liush.wifienhancer/known_passwords.plist",
+			@"/var/mobile/Library/Caches/com.liush.wifienhancer/known_passwords.plist",  // v2.7.5 之前的旧位置
+		];
+		for (NSString *p in paths) {
+			NSDictionary *cache = [NSDictionary dictionaryWithContentsOfFile:p];
+			NSString *pass = cache[ssid];
+			if ([pass isKindOfClass:[NSString class]]) return pass;
+		}
 	} @catch (NSException *e) {
 	}
 	return @"";
@@ -345,6 +350,17 @@ static NSString *WENQREscape(NSString *s)
 	NSString *pass = WENPasswordForSSID(ssid);
 	NSInteger security = 4;  // 默认 WPA，扫码串最通用；WEP/开放网络极少，且快照只给字符串描述
 	return @{ @"ssid": ssid, @"password": pass, @"security": @(security) };
+}
+
++ (void)wifienhancer_currentWiFiInfoAsync:(void (^)(NSDictionary *))completion
+{
+	// v2.7.5：扫码刷新要 spawn helper（最长等 1.5 秒），绝不能压在 UI 线程上。
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		NSDictionary *info = [self wifienhancer_currentWiFiInfo];
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (completion) completion(info);
+		});
+	});
 }
 
 + (NSString *)wifienhancer_passwordForSSID:(NSString *)ssid

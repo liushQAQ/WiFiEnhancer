@@ -12,6 +12,9 @@
 // 返回 @{ @"ssid":NSString, @"password":NSString(可空), @"security":NSNumber }
 + (NSDictionary *)wifienhancer_currentWiFiInfo;
 
+// v2.7.5：同上，但把 spawn helper 的等待放到后台队列，回调回主线程。
++ (void)wifienhancer_currentWiFiInfoAsync:(void (^)(NSDictionary *info))completion;
+
 // 按指定 SSID 从密码缓存取密码（WiFi 页现场拿到的实时 SSID 用它查）。
 // 只读磁盘缓存，不碰 MobileWiFi，Preferences 进程安全。
 + (NSString *)wifienhancer_passwordForSSID:(NSString *)ssid;

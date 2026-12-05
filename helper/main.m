@@ -20,6 +20,8 @@
 #import <string.h>
 #import <dlfcn.h>
 #import <unistd.h>   // getpid / usleep
+#import <stdio.h>    // remove（v2.7.5 删除旧位置的明文密码副本）
+#import <sys/stat.h>  // chmod（v2.7.5 收紧密码缓存权限）
 #ifdef THEOS_PACKAGE_SCHEME_ROOTHIDE
 #import <roothide.h>
 #endif
@@ -188,7 +190,8 @@ static void liush_helper_waitWifiDaemon(void) {
 // Preferences 进程没 entitlement，碰 MobileWiFi 就 SIGBUS。所以由 helper
 // 把「SSID → 密码」dump 到这个文件，已知网络页/二维码只读文件，彻底不碰 MobileWiFi。
 static NSString *liush_helper_knownPasswordsPath(void) {
-    NSString *path = @"/var/mobile/Library/Caches/com.liush.wifienhancer/known_passwords.plist";
+    // v2.7.5：Caches 会被系统清空（表现为密码页空/二维码没密码），改放 Application Support。
+    NSString *path = @"/var/mobile/Library/Application Support/com.liush.wifienhancer/known_passwords.plist";
 #ifdef THEOS_PACKAGE_SCHEME_ROOTHIDE
     return jbroot(path);
 #else
@@ -224,9 +227,18 @@ static int liush_helper_dumpKnownPasswords(void) {
             CFRelease(known);  // Copy 规则：数组归我们释放，元素借用在循环内已用完
         }
         NSString *path = liush_helper_knownPasswordsPath();
-        [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
+        NSString *dir = [path stringByDeletingLastPathComponent];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir
                                   withIntermediateDirectories:YES attributes:nil error:NULL];
         [out writeToFile:path atomically:YES];
+        // v2.7.5：属主归 mobile、目录 0700、文件 0600。
+        // 原来 0755/0644，越狱机上任何 mobile 进程都能直接读走全部 WiFi 密码。
+        chown([dir fileSystemRepresentation], 501, 501);
+        chmod([dir fileSystemRepresentation], 0700);
+        chown([path fileSystemRepresentation], 501, 501);
+        chmod([path fileSystemRepresentation], 0600);
+        // 旧位置的明文副本直接删掉，不留第二份
+        remove([@"/var/mobile/Library/Caches/com.liush.wifienhancer/known_passwords.plist" fileSystemRepresentation]);
         liush_helper_writeResult(0, nil, [NSString stringWithFormat:@"dump: %lu 个网络", (unsigned long)out.count]);
         return 0;
     }

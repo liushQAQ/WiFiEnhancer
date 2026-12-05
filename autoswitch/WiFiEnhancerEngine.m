@@ -111,6 +111,7 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
 @property (nonatomic, copy) NSString *lastReason;
 // v2.5.0：上次让 helper dump 已存网络密码的时间（5 分钟一次，供已知网络页/二维码只读）。
 @property (nonatomic, strong) NSDate *lastDumpAt;
+    @property (nonatomic, assign) BOOL dumpInFlight;  // v2.7.5：防 dump 重入
 @end
 
 @implementation WiFiEnhancerEngine
@@ -427,12 +428,25 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
 // v2.5.0：让 helper 把已存网络密码 dump 到缓存文件（已知网络页/二维码只读它）。
 // 面板进程没 entitlement 不能自己读密码，全靠这份缓存。低频调用（5 分钟 + 启动一次）。
 - (void)wifienhancer_dumpPasswordsViaHelper {
-    // v2.7.4 防崩加固：dump 在后台队列/延迟块里跑，异常未捕获同样 SIGABRT 崩进程。
-    @try {
-        [self wifienhancer_dumpPasswordsViaHelperImpl];
-    } @catch (NSException *e) {
-        [WiFiEnhancerLog wifienhancer_log:@"[防崩] dump 异常已拦截：%@ — %@\n%@", e.name, e.reason, e.callStackSymbols];
-    }
+    // v2.7.5：真正挪到后台队列。v2.7.4 只加了 @try，函数体仍在调用线程（SpringBoard
+    // 主 runloop 的 NSTimer 回调）里同步 spawn + waitpid 最长 8 秒，注释与实现不符。
+    if (self.dumpInFlight) return;
+    self.dumpInFlight = YES;
+    __weak WiFiEnhancerEngine *weakSelf = self;
+    // 单独用全局 utility 队列：dump 最长 8 秒，不能占住评估用的串行队列。
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        WiFiEnhancerEngine *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        @autoreleasepool {
+            @try {
+                [strongSelf wifienhancer_dumpPasswordsViaHelperImpl];
+            } @catch (NSException *e) {
+                [WiFiEnhancerLog wifienhancer_log:@"[防崩] dump 异常已拦截：%@ — %@\n%@", e.name, e.reason, e.callStackSymbols];
+            }
+            strongSelf.lastDumpAt = [NSDate date];
+            strongSelf.dumpInFlight = NO;
+        }
+    });
 }
 
 - (void)wifienhancer_dumpPasswordsViaHelperImpl {
@@ -452,12 +466,18 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
         return;
     }
     int status = 0;
+    BOOL exited = NO;
     for (NSInteger waited = 0; waited < 8000; waited += 200) {
         pid_t r = waitpid(pid, &status, WNOHANG);
-        if (r == pid || (r < 0 && errno == ECHILD)) break;
+        if (r == pid || (r < 0 && errno == ECHILD)) { exited = YES; break; }
         usleep(200 * 1000);
     }
-    self.lastDumpAt = [NSDate date];
+    if (!exited) {
+        // v2.7.5：超时不再留孤儿（原来只 break，helper 仍在后台跑）
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+        [WiFiEnhancerLog wifienhancer_log:@"dump 密码：helper 8s 未退出，已强制结束"];
+    }
     [WiFiEnhancerLog wifienhancer_verbose:@"dump 密码：helper 退出码 %d", WIFEXITED(status) ? WEXITSTATUS(status) : -1];
 }
 
@@ -735,9 +755,14 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
         if (candidateRSSI >= 0 || candidateRSSI <= -100) continue;
         // 只切到信号高于目标阈值的网络；弱于目标阈值的直接不考虑。
         if (candidateRSSI < targetThreshold) continue;
+        // v2.7.5：白名单只做“同等条件下的偏好”，不能把弱网抬成最优。
+        // 已连接时禁止切到比当前弱 5dB 以上的候选（原来 +20 分足以盖过 10dB 差距）。
+        if (connected && candidateRSSI < currentRSSI - 5) continue;
+        double whitelistDelta = (whitelist.count > 0 && [whitelist containsObject:candidateSSID])
+            ? MIN(whitelistBonus, 8.0) : 0.0;
         double score = wifienhancer_quality(candidateRSSI)
             + ((prefer5G && [network[@"is5g"] boolValue]) ? prefer5GBonus * 0.5 : 0.0)
-            + (whitelist.count > 0 && [whitelist containsObject:candidateSSID] ? whitelistBonus : 0.0);
+            + whitelistDelta;
         if (score > bestScore) {
             bestScore = score;
             best = network;
@@ -784,6 +809,12 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
             self.associationGraceUntil = [NSDate dateWithTimeIntervalSinceNow:45.0];
             joined = [self wifienhancer_executeSwitchViaHelper:currentSSID
                                                                 bssid:meshBSSID];
+            // v2.7.5：helper 是同步等返回的（最长 35s），45s 若从 spawn 前计时，
+            // 回到这里保护窗口可能已耗尽——返回后至少再保 20s。
+            {
+                NSTimeInterval remain = [self.associationGraceUntil timeIntervalSinceNow];
+                if (remain < 20.0) self.associationGraceUntil = [NSDate dateWithTimeIntervalSinceNow:20.0];
+            }
         } @catch (NSException *exception) {
             [WiFiEnhancerLog wifienhancer_log:@"切换阶段异常：%@", exception];
         }
@@ -818,6 +849,12 @@ static void wifienhancer_crashReportCallback(CFNotificationCenterRef center, voi
         self.associationGraceUntil = [NSDate dateWithTimeIntervalSinceNow:45.0];
         // v5.4.0：执行连接移出 SpringBoard——posix_spawn 独立工具，本进程不再碰关联 API。
         joined = [self wifienhancer_executeSwitchViaHelper:targetSSID bssid:nil];
+        // v2.7.5：helper 是同步等返回的（最长 35s），45s 若从 spawn 前计时，
+        // 回到这里保护窗口可能已耗尽——返回后至少再保 20s。
+        {
+            NSTimeInterval remain = [self.associationGraceUntil timeIntervalSinceNow];
+            if (remain < 20.0) self.associationGraceUntil = [NSDate dateWithTimeIntervalSinceNow:20.0];
+        }
     } @catch (NSException *exception) {
         [WiFiEnhancerLog wifienhancer_log:@"切换阶段异常：%@", exception];
     }

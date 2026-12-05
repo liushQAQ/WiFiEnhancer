@@ -244,14 +244,18 @@
 
 - (void)wifienhancer_shareQR:(id)sender
 {
-	NSDictionary *info = [WiFiEnhancerQR wifienhancer_currentWiFiInfo];
-	NSString *ssid = info[@"ssid"];
-	NSString *pass = info[@"password"] ?: @"";
-	NSInteger mode = [info[@"security"] integerValue];
-	[WiFiEnhancerQR wifienhancer_presentForSSID:ssid
-									  password:pass
-								  securityMode:mode
-										  host:self];
+	// v2.7.5：原来在 UI 线程同步 spawn helper，点“二维码”最长卡 8 秒（像没反应）。
+	__weak typeof(self) weakSelf = self;
+	[WiFiEnhancerQR wifienhancer_currentWiFiInfoAsync:^(NSDictionary *info) {
+		NSString *ssid = info[@"ssid"];
+		if (!ssid.length) return;
+		NSString *pass = info[@"password"] ?: @"";
+		NSInteger mode = [info[@"security"] integerValue];
+		[WiFiEnhancerQR wifienhancer_presentForSSID:ssid
+										  password:pass
+									  securityMode:mode
+											  host:weakSelf];
+	}];
 }
 
 - (void)wifienhancer_selfCheck:(id)sender
