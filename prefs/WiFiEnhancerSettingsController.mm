@@ -10,6 +10,7 @@
 #import "WiFiEnhancerLog.h"
 #import "WiFiEnhancerCrashCollector.h"
 #import "WiFiEnhancerQR.h"
+#import "WiFiEnhancerVersion.h"
 
 #define NSLog(...)
 
@@ -184,7 +185,12 @@
 		[self wifienhancer_addButton:@"项目主页（GitHub）" action:@selector(wifienhancer_openProjectPage:) to:specifiers];
 
 		spec = [PSSpecifier emptyGroupSpecifier];
-		[spec setProperty:@"WiFi增强 2.7.0 · 基于 julioverne 开源项目 · iOS 16 rootless 适配：liush" forKey:@"footerText"];
+		// v2.7.6：版本号跟 WiFiEnhancerVersion.h 走，不再手写死。
+		// 上一版这里写死 2.7.0，日志已经是 2.7.5，面板还显示 2.7.0。
+		NSString *footer = [NSString stringWithFormat:
+			@"WiFi增强 %s · 基于 julioverne 开源项目 · iOS 16 rootless 适配：liush",
+			WIFIENHANCER_VERSION];
+		[spec setProperty:footer forKey:@"footerText"];
 		[specifiers addObject:spec];
 
 		_specifiers = [specifiers copy];
